@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 import train
+import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
@@ -56,6 +57,48 @@ class TrainingTests(unittest.TestCase):
         self.assertFalse(np.array_equal(sorted(order), sorted(train.balanced_order([8, 4, 20], rng))))
         with self.assertRaises(ValueError):
             train.balanced_order([1, 0], rng)
+
+    def test_intent_split_holds_out_whole_laps_and_maps(self):
+        training, validation = moves.split(train.ROOT)
+        self.assertEqual((len(training), len(validation)), (70, 20))
+        self.assertEqual(len(set(training + validation)), 90)
+        for path in training + validation:
+            self.assertNotIn(path.parent.parent.name, {"a13", "a14", "a15"})
+        for paths, count in [(training, 40), (validation, 10)]:
+            self.assertEqual(sum(p.stem.isdigit() for p in paths), count)
+
+    def test_drift_requires_slip_and_same_direction_braking(self):
+        # Car turns right while its velocity lags the heading by ten degrees.
+        angle = np.linspace(0, .55, moves.WINDOW)
+        poses = np.zeros((moves.WINDOW, 8))
+        poses[:, 5] = -np.sin(angle / 2)
+        poses[:, 7] = np.cos(angle / 2)
+        keys = np.zeros((moves.WINDOW, 4))
+        keys[:, 3] = 1
+        for offset in [0, .18]:
+            poses[:, 0] = -np.cumsum(np.sin(angle - offset))
+            poses[:, 2] = np.cumsum(np.cos(angle - offset))
+            keys[:, 1] = 0
+            self.assertTrue((moves.infer(poses, keys) == 3).all())
+            keys[:4, 1] = 1
+            self.assertTrue((moves.infer(poses, keys) == (5 if offset else 3)).all())
+        poses[:, [0, 5]] *= -1
+        self.assertTrue((moves.infer(poses, keys) == 2).all())
+        self.assertTrue((moves.infer(poses, keys[:, [0, 1, 3, 2]]) == 4).all())
+        with self.assertRaises(ValueError):
+            moves.infer(poses[:-1], keys)
+
+    def test_strategy_mirrors_and_changes_predictions(self):
+        rng = np.random.default_rng(42)
+        params = train.initialize(rng)
+        images = rng.random((6, 2, 20, 40))
+        ids = np.arange(6)
+        original = train.predict(params, images, ids)
+        mirrored = train.predict(params, images[:, :, :, ::-1], moves.MIRROR[ids])
+        np.testing.assert_allclose(original, mirrored[:, [0, 1, 3, 2]])
+        neutral = train.predict(params, images)
+        np.testing.assert_allclose(original[0], neutral[0])
+        self.assertFalse(np.allclose(original[1:], neutral[1:]))
 
     def test_history_resets_between_laps(self):
         with tempfile.TemporaryDirectory() as tmp:

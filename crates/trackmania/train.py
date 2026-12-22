@@ -1,9 +1,12 @@
 """CPU behaviour cloning for the Rust Trackmania example. Requires NumPy."""
 import argparse
+import csv
 import json
 from pathlib import Path
 
 import numpy as np
+
+import manoeuvres as moves
 
 ROOT = Path(__file__).resolve().parents[2] / "local/a01"
 NEUTRAL = np.zeros(256, dtype=np.float32)
@@ -35,17 +38,18 @@ def initialize(rng):
             weights(32, 4), bias(4)]
 
 
-def forward(params, x):
+def forward(params, x, ids=None):
     conv, b, dense, c, out, d = params
     features = np.maximum(x @ conv + b, 0).reshape(len(x), -1)
-    joined = np.concatenate([features, np.broadcast_to(NEUTRAL, (len(x), 256))], axis=1)
+    goals = np.broadcast_to(NEUTRAL, (len(x), 256)) if ids is None else moves.strategy(ids)
+    joined = np.concatenate([features, goals], axis=1)
     hidden = np.maximum(joined @ dense + c, 0)
     logits = hidden @ out + d
     return joined, hidden, logits
 
 
-def gradients(params, x, y):
-    joined, hidden, logits = forward(params, x)
+def gradients(params, x, y, ids=None):
+    joined, hidden, logits = forward(params, x, ids)
     # Independent binary cross entropy for each held key.
     error = (1 / (1 + np.exp(-logits)) - y) / len(y)
     dh = (error @ params[4].T) * (hidden > 0)
@@ -69,18 +73,24 @@ def balanced_order(counts, rng):
     return rng.permutation(np.concatenate([frames, frames + offset]))
 
 
-def train(images, y, rng, epochs, counts=None):
+def train(images, y, rng, epochs, counts=None, ids=None):
     params = initialize(rng)
     # Adam moments per weight.
     first = [np.zeros_like(p) for p in params]
     second = [np.zeros_like(p) for p in params]
+    if counts is not None and sum(counts) * 2 != len(images):
+        raise ValueError("unexpected mirrored training size")
+    dropout = np.random.default_rng(77)
     step = 0
     for epoch in range(1, epochs + 1):
         order = rng.permutation(len(images)) if counts is None else balanced_order(counts, rng)
         for start in range(0, len(order), 128):
             step += 1
             batch = order[start:start + 128]
-            grads = gradients(params, patches(images[batch]), y[batch])
+            goals = None
+            if ids is not None:
+                goals = np.where(dropout.random(len(batch)) < 0.4, 0, ids[batch])
+            grads = gradients(params, patches(images[batch]), y[batch], goals)
             for p, m, v, g in zip(params, first, second, grads):
                 m[:] = 0.9 * m + 0.1 * g
                 v[:] = 0.999 * v + 0.001 * g * g
@@ -97,13 +107,15 @@ def report(name, logits, y):
           f"exact on turns={correct[turns].mean():.1%}")
 
 
-def predict(params, images):
+def predict(params, images, ids=None):
     # Bound memory for the expanded corpus.
     batches = []
     for start in range(0, len(images), 512):
         batch = images[start:start + 512]
-        original = forward(params, patches(batch))[2]
-        flipped = forward(params, patches(batch[:, :, :, ::-1]))[2]
+        goals = None if ids is None else ids[start:start + len(batch)]
+        mirrored = None if goals is None else moves.MIRROR[goals]
+        original = forward(params, patches(batch), goals)[2]
+        flipped = forward(params, patches(batch[:, :, :, ::-1]), mirrored)[2]
         batches.append((original + flipped[:, [0, 1, 3, 2]]) / 2)
     return np.concatenate(batches)
 
@@ -147,11 +159,31 @@ def load(paths):
     return np.concatenate(images), np.concatenate(keys)
 
 
-def save(path, params, images, steering_gain):
+def goals_for(paths, keys, writer, split):
+    goals = []
+    offset = 0
+    for path in paths:
+        poses = np.fromfile(path.with_suffix(".poses"), "<f4").reshape(-1, 8)
+        n = path.stat().st_size // 801
+        ids = moves.infer(poses, keys[offset:offset + n])
+        goals.append(ids)
+        for start in range(0, n, moves.WINDOW):
+            writer.writerow([split, path.parent.parent.name, path.stem, start * 20,
+                             start * 20 + 100, min(moves.WINDOW, n - start) * 20,
+                             moves.NAMES[ids[start]]])
+        offset += n
+    ids = np.concatenate(goals)
+    print("manoeuvre frames", dict(zip(moves.NAMES, np.bincount(ids, minlength=6).tolist())))
+    return ids
+
+
+def save(path, params, images, steering_gain, conditioned=False):
     # Embed one training pair and its raw logits for the Rust loader.
     data = dict(weights=[p.ravel().tolist() for p in params],
                 check=(images[125:131:5, 0] * 64).astype(int).ravel().tolist(),
                 logits=forward(params, patches(images[130:131]))[2][0].tolist())
+    if conditioned:
+        data["drift_check"] = forward(params, patches(images[130:131]), np.array([4]))[2][0].tolist()
     if steering_gain != 1:
         data["steering_gain"] = steering_gain
     path.write_text(json.dumps(data, allow_nan=False))
@@ -160,13 +192,15 @@ def save(path, params, images, steering_gain):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--intent", action="store_true", help="train with offline manoeuvre estimates")
+    source.add_argument("--control", action="store_true", help="same laps and sampling without requests")
     source.add_argument("--pool", action="store_true", help="balance campaign maps by frame count")
     source.add_argument("--multi", action="store_true", help="use augmented A01–A03 samples")
     source.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--steering-gain", type=float, help="scale digital steering demand")
     args = parser.parse_args()
-    expanded = args.tmx or args.multi or args.pool
+    expanded = args.tmx or args.multi or args.pool or args.intent or args.control
     epochs = args.epochs if args.epochs is not None else (6 if expanded else 12)
     if epochs < 1:
         parser.error("epochs must be positive")
@@ -174,12 +208,13 @@ def main():
     if not np.isfinite(gain) or gain <= 0:
         parser.error("steering gain must be positive and finite")
     counts = None
-    if args.pool:
-        model = "pool"
-        training, held_out = pool_split()
+    if args.pool or args.intent or args.control:
+        model = "pool" if args.pool else "intent" if args.intent else "control"
+        training, held_out = pool_split() if args.pool else moves.split(ROOT)
+        (ROOT / model).mkdir(exist_ok=True)
         # load() concatenates whole laps in map order, before mirroring.
-        counts = [sum(p.stat().st_size // 801 for p in training if p.parent == ref.parent)
-                  for ref in held_out]
+        counts = [sum(p.stat().st_size // 801 for p in training if p.parent == directory)
+                  for directory in dict.fromkeys(p.parent for p in training)]
         print(f"Sampling {min(counts)} frames per map per epoch before mirroring")
     elif args.multi:
         model = "multi"
@@ -196,12 +231,30 @@ def main():
     report("constant on validation", np.log(prior / (1 - prior)), labels)
     x = np.concatenate([images, images[:, :, :, ::-1]])
     y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
-    for epoch, params in train(x, y, np.random.default_rng(42), epochs, counts):
+    ids = None
+    if args.intent:
+        with (ROOT / model / "windows.csv").open("w", newline="") as file:
+            writer = csv.writer(file)
+            writer.writerow(["split", "map", "lap", "request_ms", "delivery_ms", "duration_ms", "estimate"])
+            goals = goals_for(training, keys, writer, "train")
+            valid = goals_for(held_out, labels, writer, "validation")
+        ids = np.concatenate([goals, moves.MIRROR[goals]])
+    for epoch, params in train(x, y, np.random.default_rng(42), epochs, counts, ids):
         report(f"validation epoch {epoch}", predict(params, validation), labels)
         if expanded:
-            save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain)
+            save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain, args.intent)
+    if args.intent:
+        for name, requests in [("offline estimates", valid), ("neutral", np.zeros_like(valid)),
+                               ("opposite direction", moves.MIRROR[valid]),
+                               ("turn without drift", np.where(valid >= 4, valid - 2, valid))]:
+            logits = predict(params, validation, requests)
+            report(name, logits, labels)
+            drift = valid >= 4
+            if drift.any():
+                brake = 1 / (1 + np.exp(-logits[drift, 1]))
+                print(f"  candidate drift windows mean brake probability={brake.mean():.3f}")
     report("train", predict(params, images), keys)
-    save(ROOT / f"{model}.json", params, images, gain)
+    save(ROOT / f"{model}.json", params, images, gain, args.intent)
 
 
 if __name__ == "__main__":

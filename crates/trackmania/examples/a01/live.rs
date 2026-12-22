@@ -1,4 +1,4 @@
-use super::{RenderResult, mesh::Track, policy::Driver, renderer, save};
+use super::{RenderResult, imitation::Goal, mesh::Track, policy::Driver, renderer, save};
 use std::{
     fs,
     io::{Read, Write},
@@ -47,6 +47,8 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
         Some((flag, rest)) if flag == "--multi" => (Some("multi"), rest),
         Some((flag, rest)) if flag == "--pool" => (Some("pool"), rest),
+        Some((flag, rest)) if flag == "--intent" => (Some("intent"), rest),
+        Some((flag, rest)) if flag == "--control" => (Some("control"), rest),
         _ => (None, args),
     };
     let (map, rest) = match rest.split_first() {
@@ -54,13 +56,14 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         _ => ("a01", rest),
     };
     let assets = dir.join("..").join(map);
+    let (request, rest) = parse_request(rest, name == Some("intent"))?;
     let watch = rest == ["--watch"];
     let record = match rest {
         [] => false,
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool] [MAP] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -77,6 +80,11 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         .transpose()?;
     let mut driver = Driver::default();
     let output = assets.join(name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive")));
+    let output = if let Some(Request { start, goal }) = request {
+        assets.join(format!("intent-drive-{start}-{goal:?}"))
+    } else {
+        output
+    };
     let output = if watch {
         output.with_extension("chase")
     } else {
@@ -103,8 +111,8 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
                     save(&output.join(format!("{ms:05}.png")), pixels)
                 }
             },
-            |pixels| match &mut model {
-                Some(cnn) => cnn.keys(pixels),
+            |ms, pixels| match &mut model {
+                Some(cnn) => cnn.keys(pixels, active_goal(request, ms)),
                 None => driver.keys(pixels),
             },
         )
@@ -126,6 +134,39 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct Request {
+    start: usize,
+    goal: Goal,
+}
+
+fn parse_request(args: &[String], enabled: bool) -> RenderResult<(Option<Request>, &[String])> {
+    if let [flag, start, goal, rest @ ..] = args
+        && flag == "--request"
+        && enabled
+    {
+        let start = start.parse::<usize>()?;
+        if start >= 60000 || !start.is_multiple_of(FRAME_TICKS * TICK_MS) {
+            return Err("request start must be on the 20 ms decision grid".into());
+        }
+        return Ok((
+            Some(Request {
+                start,
+                goal: Goal::parse(goal)?,
+            }),
+            rest,
+        ));
+    }
+    Ok((None, args))
+}
+
+fn active_goal(request: Option<Request>, ms: usize) -> Goal {
+    match request {
+        Some(Request { start, goal }) if (start..start + 600).contains(&ms) => goal,
+        _ => Goal::Neutral,
+    }
+}
+
 // Draw a reproducible pair per trial, independent of the map and policy.
 fn start(seed: &mut u64) -> (f32, f32) {
     let mut unit = || {
@@ -140,15 +181,18 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
     let (model_path, options) = match options {
         [flag, rest @ ..] if flag == "--multi" => ("multi.json", rest),
         [flag, rest @ ..] if flag == "--pool" => ("pool.json", rest),
+        [flag, rest @ ..] if flag == "--intent" => ("intent.json", rest),
+        [flag, rest @ ..] if flag == "--control" => ("control.json", rest),
         _ => ("tmx.json", options),
     };
+    let (request, options) = parse_request(options, model_path == "intent.json")?;
     let (camera, pitch) = match options {
         [] => ("elevated", 0.),
         [s] if s == "--chase" => ("chase", 0.),
@@ -179,7 +223,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                     &render,
                     None,
                     |_, _, _| Ok(()),
-                    |pixels| model.keys(pixels),
+                    |ms, pixels| model.keys(pixels, active_goal(request, ms)),
                 )
             },
         )?;
@@ -254,7 +298,7 @@ fn run(
     render: impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
     mut trace: Option<fs::File>,
     record: impl Fn(usize, &[f32; 8], &[u8]) -> RenderResult<()>,
-    mut decide: impl FnMut(&[u8]) -> u8,
+    mut decide: impl FnMut(usize, &[u8]) -> u8,
 ) -> RenderResult<[u32; 3]> {
     let mut keyboard = Keyboard::default();
     let mut intended = 0;
@@ -269,7 +313,7 @@ fn run(
             if trace.is_some() {
                 record(ms, &pose, &pixels)?;
             }
-            intended = decide(&pixels);
+            intended = decide(ms, &pixels);
         }
         let held = keyboard.step(tick, intended);
         if let Some(file) = &mut trace {
@@ -359,12 +403,24 @@ fn samples(
     Ok(data)
 }
 
-pub fn multi(dir: &Path, map: &str, pool: bool) -> RenderResult<()> {
+pub fn multi(dir: &Path, map: &str, mode: &str) -> RenderResult<()> {
     if !matches!(campaign(map), Some((_, true))) {
         return Err("expected a training map".into());
     }
     let mut seed = 100 + map[1..].parse::<u64>()?;
-    let manifest = if pool {
+    let pool = mode == "--pool";
+    let intent = mode == "--intent";
+    let manifest = if intent {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("smoke/intent-tmx.txt");
+        let rows: Vec<_> = fs::read_to_string(path)?
+            .lines()
+            .filter_map(|row| row.strip_prefix(&format!("{map} ")).map(str::to_owned))
+            .collect();
+        if rows.len() < 3 {
+            return Err("missing intent demonstrations".into());
+        }
+        rows.join("\n")
+    } else if pool {
         String::new()
     } else if matches!(map, "a01" | "a02" | "a03") {
         fs::read_to_string(
@@ -374,7 +430,7 @@ pub fn multi(dir: &Path, map: &str, pool: bool) -> RenderResult<()> {
         return Err("Exchange training maps are a01, a02 and a03".into());
     };
     let assets = dir.join("..").join(map);
-    let output = assets.join(if pool { "pool" } else { "multi" });
+    let output = assets.join(mode.trim_start_matches("--"));
     fs::create_dir_all(&output)?;
     let vertices = geometry(&assets)?;
     let views = [-0.04, 0., 0.04]
@@ -399,7 +455,7 @@ pub fn multi(dir: &Path, map: &str, pool: bool) -> RenderResult<()> {
         if !held_out {
             let (x, v) = start(&mut seed);
             // Cover all three pitches even with just three training ghosts.
-            view = if pool {
+            view = if pool || intent {
                 camera_index = (camera_index + 1) % 3;
                 camera_index
             } else {
@@ -419,6 +475,15 @@ pub fn multi(dir: &Path, map: &str, pool: bool) -> RenderResult<()> {
         }
         let samples = samples(&frames, &keys, finish, &views[view])?;
         let id = name.trim_start_matches("tmx/");
+        if intent {
+            // Offline only. Pair each target with the pose at key delivery.
+            let first = DELAY_TICKS / FRAME_TICKS;
+            let poses = &frames[first..first + samples.len() / 801];
+            fs::write(
+                output.join(format!("{id}.poses")),
+                bytemuck::cast_slice(poses),
+            )?;
+        }
         fs::write(output.join(format!("{id}.samples")), &samples)?;
         println!(
             "{map},{id},{held_out},{},{},{view},{}",
@@ -456,11 +521,27 @@ mod tests {
         assert_eq!(ghost("120").unwrap().0, [0, 0, 120]);
         for map in ["a13", "a14", "a15"] {
             assert_eq!(campaign(map), Some((1, false)));
-            assert!(multi(Path::new("."), map, true).is_err());
+            assert!(multi(Path::new("."), map, "--pool").is_err());
         }
         for map in ["a08", "a09", "../a01"] {
             assert!(campaign(map).is_none());
         }
+    }
+
+    #[test]
+    fn requests_expire_and_actions_keep_the_motor_delay() {
+        let args = ["--request", "40", "drift-right"].map(String::from);
+        let (request, rest) = parse_request(&args, true).unwrap();
+        assert!(rest.is_empty());
+        assert!(parse_request(&args, false).unwrap().0.is_none());
+        let mut keyboard = Keyboard::default();
+        for tick in 0..80 {
+            let goal = active_goal(request, tick * TICK_MS);
+            let key = u8::from(goal == Goal::DriftRight);
+            assert_eq!(keyboard.step(tick, key), u8::from((14..74).contains(&tick)));
+        }
+        let off_grid = ["--request", "10", "left"].map(String::from);
+        assert!(parse_request(&off_grid, true).is_err());
     }
 
     #[test]
@@ -522,7 +603,7 @@ mod tests {
             render,
             None,
             |_, _, _| Ok(()),
-            |_| 1,
+            |_, _| 1,
         )
         .unwrap();
         assert_eq!(frames.get(), 7);

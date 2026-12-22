@@ -269,3 +269,36 @@ and checkpoints use separate `pool/` directories and the shared model is
 `local/a01/pool.json`. Use `--drive --pool a13 --watch` for a chase recording.
 Replace `--pool` with `--multi` in evaluation to compare the three-map model
 on identical starts. See the [results](docs/design.md#balanced-campaign-experiment).
+
+## Condition System One on inferred manoeuvres
+
+Use the same `--transfer` fixtures and Exchange parser dependencies. The
+[replay list](crates/trackmania/smoke/intent-tmx.txt) gives map, replay ID
+and finish time in ms, with five TMNF Exchange laps per training map.
+List order determines the validation split.
+
+```sh
+cargo build --locked --release --example a01
+for map in $(awk '$4 == "train" {print $1}' crates/trackmania/smoke/campaign.txt); do
+    python3 crates/trackmania/smoke/extract.py intent --map "$map"
+    target/release/examples/a01 --dataset --intent "$map"
+done
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python3 crates/trackmania/train.py --intent
+python3 crates/trackmania/train.py --control
+target/release/examples/a01 --evaluate a03 8 73 --intent --request 3000 right
+target/release/examples/a01 --drive --intent a03 --request 3000 drift-right --record
+```
+
+Each map's `intent/` cache contains samples and poses aligned to key delivery.
+Training writes the estimates to `local/a01/intent/windows.csv` and the models
+to `local/a01/intent.json` and `local/a01/control.json`. The control model
+trains on the same demonstrations with no requests.
+
+A request starts at a decision time in milliseconds on the 20 ms grid.
+It lasts 600 ms, then reverts to neutral. Its first keys arrive 100 ms
+after the request starts. Choose `neutral`, `straight`, `left`, `right`,
+`drift-left` or `drift-right`. Omit the request for neutral driving.
+Use `--control` instead of `--intent` without a request for the comparison.
+The live driver never reads replay poses or inferred labels. See the
+[conditioning experiment](docs/design.md#manoeuvre-conditioning-experiment).

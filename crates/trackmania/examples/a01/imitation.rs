@@ -24,6 +24,7 @@ struct Model {
     check: Vec<u8>,
     logits: [f32; 4],
     steering_gain: Option<f32>,
+    drift_check: Option<[f32; 4]>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -60,6 +61,47 @@ impl Model {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Neutral,
+    Straight,
+    Left,
+    Right,
+    DriftLeft,
+    DriftRight,
+}
+
+impl Goal {
+    pub fn parse(name: &str) -> RenderResult<Self> {
+        Ok(match name {
+            "neutral" => Self::Neutral,
+            "straight" => Self::Straight,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "drift-left" => Self::DriftLeft,
+            "drift-right" => Self::DriftRight,
+            _ => return Err("unknown manoeuvre".into()),
+        })
+    }
+
+    fn strategy(self, mirror: bool) -> [f32; 256] {
+        let mut values = [0.; 256];
+        match self {
+            Self::Neutral => (),
+            Self::Straight => values[..16].fill(1.),
+            _ => {
+                let left = matches!(self, Self::Left | Self::DriftLeft) ^ mirror;
+                let offset = if left { 16 } else { 32 };
+                values[offset..offset + 16].fill(1.);
+                if matches!(self, Self::DriftLeft | Self::DriftRight) {
+                    values[48..64].fill(1.);
+                }
+            }
+        }
+        values
+    }
+}
+
 pub struct Cnn {
     model: Model,
     history: VecDeque<[u8; 800]>,
@@ -90,16 +132,26 @@ impl Cnn {
         {
             return Err("Rust CNN prediction disagrees with trainer".into());
         }
+        if let Some(expected) = model.drift_check {
+            let logits = model.predict(now, previous, &Goal::DriftLeft.strategy(false));
+            if logits
+                .iter()
+                .zip(expected)
+                .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.001)
+            {
+                return Err("conditioned prediction disagrees with trainer".into());
+            }
+        }
         Ok(Self {
             model,
             history: VecDeque::new(),
             residual: 0.,
         })
     }
-    pub fn keys(&mut self, pixels: &[u8]) -> u8 {
+    pub fn keys(&mut self, pixels: &[u8], goal: Goal) -> u8 {
         let now = image(pixels);
         let previous = self.history.front().unwrap_or(&now);
-        let logits = self.model.predict(&now, previous, &[0.; 256]);
+        let logits = self.model.predict(&now, previous, &goal.strategy(false));
         // Average mirrored logits with left and right swapped back.
         let flip = |frame: &[u8; 800]| {
             let mut frame = *frame;
@@ -108,7 +160,9 @@ impl Cnn {
             }
             frame
         };
-        let mirror = self.model.predict(&flip(&now), &flip(previous), &[0.; 256]);
+        let mirror = self
+            .model
+            .predict(&flip(&now), &flip(previous), &goal.strategy(true));
         let logits: [f32; 4] = std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5);
         if self.history.len() == 5 {
             self.history.pop_front();
@@ -133,6 +187,21 @@ impl Cnn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirroring_keeps_style_and_reverses_direction() {
+        assert_eq!(Goal::Neutral.strategy(true), [0.; 256]);
+        assert_eq!(
+            Goal::DriftLeft.strategy(true),
+            Goal::DriftRight.strategy(false)
+        );
+        assert_eq!(Goal::Right.strategy(true), Goal::Left.strategy(false));
+        assert_ne!(
+            Goal::Right.strategy(false),
+            Goal::DriftRight.strategy(false)
+        );
+        assert!(Goal::parse("unknown").is_err());
+    }
 
     #[test]
     fn coverage_counts_only_asphalt_in_each_block() {

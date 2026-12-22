@@ -515,3 +515,76 @@ Only 384 of 33,325 original training frames combined braking and steering.
 These are candidates for review, not verified drift labels. Collect
 controlled entries, recoveries and exits before testing drift requests
 from System Two.
+
+### Manoeuvre conditioning experiment
+
+Add five [TMNF Exchange keyboard laps per training map](../crates/trackmania/smoke/intent-tmx.txt)
+to the four campaign demonstrations. Reuse the local Exchange corpus for
+A01–A03, favouring runs with simultaneous braking and steering. Sample
+leaderboard ranks for the other maps, including [A07](https://tmnf.exchange/trackshow/2251)
+where several players brake into fast turns. Exclude analogue steering.
+Verify every original split and finish in TMNF-C. Reserve the third
+Exchange lap and ghost 2 per map. This gives 70 training laps and 20
+validation laps. Keep A13–A15 outside both splits.
+
+Use the same pitch rotation and start checks as the balanced experiment.
+Eleven training laps retained perturbed starts. Infer goals from the actual
+trajectory used to render each example. For a frame at time t, the keys
+and pose used for labelling are from t + 100 ms. The CNN gets the current
+image, its visual history and a coarse request. Only the offline labeller
+can see the future trajectory and keys.
+
+Group targets into non-overlapping 600 ms windows. Use the following
+heuristic in the horizontal plane, with positive heading change to the right.
+
+- A final fragment shorter than 300 ms gets no request.
+- A net heading change under 9° in magnitude means straight. Otherwise
+  its sign selects left or right.
+- Flag a possible drift when the window also contains at least three
+  20 ms samples braking and steering into the turn, and six consecutive
+  samples with forward speed at least 25 m/s and outward slip of 6–40°.
+  Estimate slip from the angle between car heading and travel direction.
+
+Twelve TMX laps contributed 23 candidate windows. Across both sources
+there were 29 in training and five in validation. All five validation
+windows were right turns, four from the same A07 replay. Adjacent windows
+can cover the same slide. The rule can mistake a crash or airborne rotation
+for a drift and miss a slide without braking. It estimates demonstrated
+behaviour. It cannot recover a driver's private intent or prove tyre slip.
+
+Use four blocks of 16 entries at the start of the strategy vector for
+straight, left, right and drift. Set active blocks to one. A drift also
+activates its direction. Mirror the direction with the image and keys.
+Keep all unused values zero. Drop requests on 40% of training examples
+to preserve the neutral fallback. Train for six epochs with 2,230 frames
+per map per epoch before mirroring. Use identical batches for the control.
+
+| Validation input | Exact keys | Exact on steering frames |
+| --- | ---: | ---: |
+| Control model, neutral | 65.6% | 19.4% |
+| Conditioned model, neutral | 65.1% | 16.4% |
+| Conditioned model, inferred request | 69.7% | 45.2% |
+| Conditioned model, reversed direction | 58.4% | 3.8% |
+| Conditioned model, drift flag removed | 69.7% | 45.0% |
+
+These are offline diagnostics on 20,314 frames. The inferred requests
+encode future outcomes, including evidence from the brake targets.
+On the 150 candidate drift frames, removing only the drift flag reduced
+mean predicted brake probability from 43.8% to 6.2%. This tests response
+to the request. It cannot score a planner or establish drift proficiency.
+
+With no live requests, both models finished 5/50 runs on training maps
+(standard plus four random starts, seed 2026). On the three unseen maps
+the conditioned model finished A14 once in 42.570 s, versus no finishes
+for the control across 15 trials. These small counts give little evidence
+of an autonomous advantage.
+
+On A03 a manual request at 3,000 ms affected keys from 3,100 to 3,700 ms.
+The standard right-turn run finished in 23.480 s with no braking in that
+interval. Drift-right added 180 ms of braking and finished in 28.660 s.
+Neutral timed out. Across the standard start and eight random starts
+(seed 73), neutral finished 7/9, left and right each 4/9, drift-left 1/9
+and drift-right 2/9. A fixed time can hit a different part of the bend
+after a start change. An A07 probe at 4,000 ms also failed for every
+request tested. System Two still needs to learn timing from the player's
+observations and practice. Keep these retrospective labels out of live play.
