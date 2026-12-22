@@ -1,4 +1,5 @@
 """CPU behaviour cloning for the Rust A01 example. Requires NumPy."""
+import argparse
 import json
 from pathlib import Path
 
@@ -8,8 +9,8 @@ ROOT = Path(__file__).resolve().parents[2] / "local/a01"
 NEUTRAL = np.zeros(256, dtype=np.float32)
 
 
-def lap(index):
-    samples = np.fromfile(ROOT / f"ghost-{index}.samples", np.uint8).reshape(-1, 801)
+def lap(path):
+    samples = np.fromfile(path, np.uint8).reshape(-1, 801)
     keys = ((samples[:, :1] & [1, 2, 4, 8]) != 0).astype(np.float32)
     now = samples[:, 1:].reshape(-1, 20, 40).astype(np.float32) / 64
     # Repeat the spawn image until five frame intervals have passed.
@@ -54,23 +55,23 @@ def gradients(params, x, y):
             hidden.T @ error, error.sum(0)]
 
 
-def train(x, y, rng, epochs):
+def train(images, y, rng, epochs):
     params = initialize(rng)
     # Adam moments per weight.
     first = [np.zeros_like(p) for p in params]
     second = [np.zeros_like(p) for p in params]
     step = 0
-    for _ in range(epochs):
-        order = rng.permutation(len(x))
-        for start in range(0, len(x), 128):
+    for epoch in range(1, epochs + 1):
+        order = rng.permutation(len(images))
+        for start in range(0, len(images), 128):
             step += 1
             batch = order[start:start + 128]
-            grads = gradients(params, x[batch], y[batch])
+            grads = gradients(params, patches(images[batch]), y[batch])
             for p, m, v, g in zip(params, first, second, grads):
                 m[:] = 0.9 * m + 0.1 * g
                 v[:] = 0.999 * v + 0.001 * g * g
                 p -= 0.001 * (m / (1 - 0.9**step)) / (np.sqrt(v / (1 - 0.999**step)) + 1e-8)
-    return params
+        yield epoch, params
 
 
 def report(name, logits, y):
@@ -83,28 +84,69 @@ def report(name, logits, y):
 
 
 def predict(params, images):
-    original = forward(params, patches(images))[2]
-    flipped = forward(params, patches(images[:, :, :, ::-1]))[2]
-    return (original + flipped[:, [0, 1, 3, 2]]) / 2
+    # Bound memory for the expanded corpus.
+    batches = []
+    for start in range(0, len(images), 512):
+        batch = images[start:start + 512]
+        original = forward(params, patches(batch))[2]
+        flipped = forward(params, patches(batch[:, :, :, ::-1]))[2]
+        batches.append((original + flipped[:, [0, 1, 3, 2]]) / 2)
+    return np.concatenate(batches)
 
 
-def main():
-    images, keys = zip(*(lap(i) for i in (0, 1, 3)))
-    images, keys = np.concatenate(images), np.concatenate(keys)
-    x = patches(np.concatenate([images, images[:, :, :, ::-1]]))
-    y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
-    params = train(x, y, np.random.default_rng(42), 12)
-    report("train", predict(params, images), keys)
-    validation, labels = lap(2)
-    prior = keys.mean(0).clip(1e-5, 1 - 1e-5)
-    report("constant on ghost 2", np.log(prior / (1 - prior)), labels)
-    logits = predict(params, validation)
-    report("CNN on ghost 2", logits, labels)
+def split(exchange):
+    training = [ROOT / f"ghost-{i}.samples" for i in (0, 1, 3)]
+    validation = [ROOT / "ghost-2.samples"]
+    # The manifest is ordered by finish time. Hold out one lap in five.
+    for index, replay_id in enumerate(exchange):
+        group = validation if index % 5 == 2 else training
+        group.append(ROOT / f"tmx/{replay_id}.samples")
+    return training, validation
+
+
+def load(paths):
+    images, keys = zip(*(lap(path) for path in paths))
+    return np.concatenate(images), np.concatenate(keys)
+
+
+def save(path, params, images, steering_gain):
     # Embed one training pair and its raw logits for the Rust loader.
     data = dict(weights=[p.ravel().tolist() for p in params],
                 check=(images[125:131:5, 0] * 64).astype(int).ravel().tolist(),
-                logits=forward(params, x[130:131])[2][0].tolist())
-    (ROOT / "cnn.json").write_text(json.dumps(data, allow_nan=False))
+                logits=forward(params, patches(images[130:131]))[2][0].tolist())
+    if steering_gain != 1:
+        data["steering_gain"] = steering_gain
+    path.write_text(json.dumps(data, allow_nan=False))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
+    parser.add_argument("--epochs", type=int)
+    parser.add_argument("--steering-gain", type=float, help="scale digital steering demand")
+    args = parser.parse_args()
+    epochs = args.epochs if args.epochs is not None else (6 if args.tmx else 12)
+    if epochs < 1:
+        parser.error("epochs must be positive")
+    gain = args.steering_gain if args.steering_gain is not None else (1.5 if args.tmx else 1.0)
+    if not np.isfinite(gain) or gain <= 0:
+        parser.error("steering gain must be positive and finite")
+    manifest = Path(__file__).with_name("smoke") / "a01-tmx.txt"
+    exchange = [int(line.split()[0]) for line in manifest.read_text().splitlines()] if args.tmx else []
+    training, held_out = split(exchange)
+    images, keys = load(training)
+    validation, labels = load(held_out)
+    print(f"Training on {len(training)} laps, validating on {len(held_out)}")
+    prior = keys.mean(0).clip(1e-5, 1 - 1e-5)
+    report("constant on validation", np.log(prior / (1 - prior)), labels)
+    x = np.concatenate([images, images[:, :, :, ::-1]])
+    y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
+    for epoch, params in train(x, y, np.random.default_rng(42), epochs):
+        report(f"validation epoch {epoch}", predict(params, validation), labels)
+        if args.tmx:
+            save(ROOT / f"tmx/epoch-{epoch}.json", params, images, gain)
+    report("train", predict(params, images), keys)
+    save(ROOT / ("tmx.json" if args.tmx else "cnn.json"), params, images, gain)
 
 
 if __name__ == "__main__":

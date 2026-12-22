@@ -328,3 +328,46 @@ key frequencies matched 70.3% and 0% respectively on validation. Summed
 binary cross entropy per validation frame was worse for the CNN (1.250
 versus 1.025), indicating costly confident errors. These are tuning results
 on A01. Use fresh tracks and recovery demonstrations for further evaluation.
+
+### Expanded A01 experiment
+
+The [TMNF Exchange sample](../crates/trackmania/smoke/a01-tmx.txt) spans
+23.820–56.220 s. Sample by finish time to include slower laps despite the
+concentration of fast submissions. Finish time is a rough proxy for skill.
+A slow lap may include waiting or mistakes. The experiment gives each
+frame equal weight, so longer laps contribute more frames.
+
+Of 122 sampled files, 88 had compatible digital inputs and reproduced both
+checkpoints and the finish in TMNF-C. Exclude 34 with unsupported controls.
+Sort by time and reserve every fifth lap starting with the third for validation.
+Keep campaign ghost 2 in validation. Reset visual history per run and mirror
+only after splitting. This gives 99,106 training frames across 73 runs and
+26,606 validation frames across 19 runs.
+
+| Model | Exact mask | Exact on steering frames | Binary cross entropy per frame |
+| --- | ---: | ---: | ---: |
+| Constant training frequencies | 67.4% | 0.0% | 1.228 |
+| Campaign CNN | 70.6% | 29.6% | 2.056 |
+| Expanded CNN, epoch 6 | 75.7% | 52.5% | 1.173 |
+
+All rows use the same validation laps. The CNN receives only the two visual
+channels and neutral strategy. For digital execution, multiply right minus
+left probability by a gain, clamp to [−1, 1] and accumulate as before.
+This affects live decisions only. The ten-tick delay still applies.
+
+Select the checkpoint and steering gain using closed-loop A01 runs.
+At unit gain, epochs 8 and 12 finished in 27.810 s and 31.130 s. The other
+ten checkpoints timed out. At epoch 6 a gain of 1.5 produced a 26.340 s
+finish on Radeon 890M. These results describe tuning on one track. Repeating
+a deterministic run checks reproducibility, not robustness to new starts,
+rendering changes or other maps.
+
+### Extending to other maps
+
+A02 and A03 each have four digital campaign ghosts and one intermediate
+checkpoint. The current helper pins A01's challenge hash, asset paths and
+two intermediate checkpoints. Prepare a collision snapshot, spawn vehicle,
+route and scene for each map. Pass the matching map configuration to the
+simulator and renderer, handle variable checkpoint counts and verify the
+campaign times before generating training pairs. Keep a complete map out
+of training to measure transfer.

@@ -148,3 +148,32 @@ The CNN is experimental. It can reach both checkpoints and still time out
 at 60 simulated seconds. A timeout returns a nonzero exit status. See the
 [training design](docs/design.md#training-sequence) for the neutral strategy,
 100 ms alignment and limits of single-track validation.
+
+### Add TMNF Exchange keyboard demonstrations
+
+Start with the campaign dataset above. Use the replay parser dependencies
+from the [fixture guide](crates/trackmania/smoke/A01.md) for extraction
+(tested with `pygbx==0.3` and `python-lzo==1.17`). The extractor fetches
+missing public replays from [A01 on TMNF Exchange](https://tmnf.exchange/trackshow/2233)
+one at a time. The [manifest](crates/trackmania/smoke/a01-tmx.txt) lists
+replay IDs and finish times in milliseconds. Availability can change.
+
+```sh
+python3 crates/trackmania/smoke/extract.py tmx
+cargo run --locked --release --example a01 -- --dataset --tmx
+python3 crates/trackmania/train.py --tmx
+cargo run --locked --release --example a01 -- --drive --tmx
+```
+
+The exporter checks both splits and the finish in TMNF-C for each lap.
+The trainer uses 70 Exchange laps and three campaign ghosts, with 19 other
+laps reserved for validation. It writes one checkpoint per epoch under
+`local/a01/tmx/` and the final model to `local/a01/tmx.json`. The defaults
+are `--epochs 6 --steering-gain 1.5`. Steering gain changes the frequency
+of digital taps during driving. It does not affect the training loss.
+Add `--record` to the drive command to create `local/a01/tmx-drive/`.
+The campaign-only model and recordings use separate paths.
+
+To prepare digital controls for A02 or A03, run the extractor with `A02`
+or `A03` in place of `tmx`. Each writes to its own map directory. The
+physics helper and dataset renderer currently support A01 only.

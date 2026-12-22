@@ -56,7 +56,18 @@ fn main() -> RenderResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
     if args == ["--dataset"] {
-        return live::dataset(&dir);
+        let names = (0..4).map(|i| format!("ghost-{i}")).collect::<Vec<_>>();
+        return live::dataset(&dir, &names);
+    }
+    if args == ["--dataset", "--tmx"] {
+        let names = include_str!("../../smoke/a01-tmx.txt")
+            .lines()
+            .map(|line| {
+                let (id, _) = line.split_once(' ').expect("replay id and finish time");
+                format!("tmx/{id}")
+            })
+            .collect::<Vec<_>>();
+        return live::dataset(&dir, &names);
     }
     if args.first().is_some_and(|s| s == "--drive") {
         return live::drive(&dir, &args[1..]);

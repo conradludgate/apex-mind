@@ -29,21 +29,23 @@ struct Scenery {
 }
 
 pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
-    let cnn = args.first().is_some_and(|s| s == "--cnn");
-    let record = match &args[usize::from(cnn)..] {
+    let (name, rest) = match args.split_first() {
+        Some((flag, rest)) if flag == "--cnn" => (Some("cnn"), rest),
+        Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
+        _ => (None, args),
+    };
+    let record = match rest {
         [] => false,
         [arg] if arg == "--record" => true,
-        _ => return Err("usage: a01 --drive [--cnn] [--record]".into()),
+        _ => return Err("usage: a01 --drive [--cnn | --tmx] [--record]".into()),
     };
     let vertices = geometry(dir)?;
     let render = renderer(&vertices, true)?;
-    let mut model = if cnn {
-        Some(super::imitation::Cnn::load(&dir.join("cnn.json"))?)
-    } else {
-        None
-    };
+    let mut model = name
+        .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json"))))
+        .transpose()?;
     let mut driver = Driver::default();
-    let output = dir.join(if cnn { "cnn-drive" } else { "drive" });
+    let output = dir.join(name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive")));
     let trace = if record {
         fs::create_dir(&output)?;
         let mut file = fs::File::create(output.join("keys.csv"))?;
@@ -169,11 +171,11 @@ fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
     Ok((expected, keys))
 }
 
-pub fn dataset(dir: &Path) -> RenderResult<()> {
+pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
     let vertices = geometry(dir)?;
     let render = renderer(&vertices, true)?;
-    for index in 0..4 {
-        let (expected, keys) = ghost(&fs::read_to_string(dir.join(format!("ghost-{index}.txt")))?)?;
+    for name in names {
+        let (expected, keys) = ghost(&fs::read_to_string(dir.join(format!("{name}.txt")))?)?;
         let mut samples = Vec::new();
         simulate(dir, |mut actions, mut states| {
             for (tick, &mask) in keys.iter().enumerate() {
@@ -188,17 +190,12 @@ pub fn dataset(dir: &Path) -> RenderResult<()> {
             }
             let (_, actual) = observe(&mut states)?;
             if actual != expected {
-                return Err(
-                    format!("ghost {index} splits {actual:?} expected {expected:?}").into(),
-                );
+                return Err(format!("{name} splits {actual:?} expected {expected:?}").into());
             }
             Ok(())
         })?;
-        println!(
-            "Ghost {index} {expected:?} ms, {} examples",
-            samples.len() / 801
-        );
-        fs::write(dir.join(format!("ghost-{index}.samples")), samples)?;
+        println!("{name} {expected:?} ms, {} examples", samples.len() / 801);
+        fs::write(dir.join(format!("{name}.samples")), samples)?;
     }
     Ok(())
 }

@@ -1,4 +1,6 @@
 """Run with python3 crates/trackmania/test_train.py. No game assets required."""
+from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -7,6 +9,30 @@ import train
 
 
 class TrainingTests(unittest.TestCase):
+    def test_exchange_laps_are_disjoint_and_sorted_by_time(self):
+        manifest = Path(train.__file__).with_name("smoke") / "a01-tmx.txt"
+        rows = [tuple(map(int, row.split())) for row in manifest.read_text().splitlines()]
+        ids, times = zip(*rows)
+        self.assertEqual(sorted(times), list(times))
+        self.assertEqual(len(set(ids)), len(rows))
+        training, validation = train.split(ids)
+        self.assertTrue(set(training).isdisjoint(validation))
+        self.assertEqual(len(training) + len(validation), 4 + len(ids))
+        self.assertEqual(validation[1:], [train.ROOT / f"tmx/{i}.samples" for i in ids[2::5]])
+
+    def test_history_resets_between_laps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for level in (0, 64):
+                path = Path(tmp) / f"{level}.samples"
+                samples = np.full((6, 801), level, dtype=np.uint8)
+                samples[:, 0] = 5
+                samples.tofile(path)
+                paths.append(path)
+            images, keys = train.load(paths)
+            self.assertFalse(images[:, 1].any())
+            np.testing.assert_array_equal(keys[6], [1, 0, 1, 0])
+
     def test_gradient_and_neutral_strategy(self):
         rng = np.random.default_rng(5)
         params = [p.astype(float) for p in train.initialize(rng)]

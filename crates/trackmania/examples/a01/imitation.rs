@@ -23,6 +23,7 @@ struct Model {
     weights: [Vec<f32>; 6],
     check: Vec<u8>,
     logits: [f32; 4],
+    steering_gain: Option<f32>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -74,6 +75,12 @@ impl Cnn {
         {
             return Err("unexpected CNN shape".into());
         }
+        if model
+            .steering_gain
+            .is_some_and(|gain| !gain.is_finite() || gain <= 0.)
+        {
+            return Err("invalid steering gain".into());
+        }
         let (previous, now) = model.check.split_at(800);
         let logits = model.predict(now, previous, &[0.; 256]);
         if logits
@@ -110,7 +117,7 @@ impl Cnn {
         let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
         let pedals = u8::from(gas > 0.5) | (u8::from(brake > 0.5) << 1);
         // Preserve weak steering requests as a density of digital taps.
-        self.residual += right - left;
+        self.residual += ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
         if self.residual > 0.5 {
             self.residual -= 1.;
             pedals | 8
