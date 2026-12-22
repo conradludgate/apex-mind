@@ -83,6 +83,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "direct"
                 | "student"
                 | "continuous"
+                | "opening"
                 | "rewarded"
                 | "finish-only"
                 | "predictive"
@@ -132,13 +133,24 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     };
     let assets = dir.join("..").join(map);
     let (request, rest) = parse_request(rest, name)?;
+    let (spawn, rest) = match rest {
+        [flag, seed, trial, tail @ ..] if flag == "--start" => {
+            let seed = seed.parse::<u64>()?;
+            let trial = trial.parse::<u32>()?;
+            if trial == 0 {
+                return Err("trial zero is the default spawn".into());
+            }
+            (Some((seed, trial)), tail)
+        }
+        _ => (None, rest),
+    };
     let watch = rest == ["--watch"];
     let record = match rest {
         [] => false,
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -165,6 +177,15 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
             recording.push_str(&format!("-{start}-{:?}", Goal::SLOTS[goal]));
         }
     }
+    let (x, v) = if let Some((mut seed, trial)) = spawn {
+        recording.push_str(&format!("-{seed}-{trial}"));
+        for _ in 1..trial {
+            start(&mut seed);
+        }
+        start(&mut seed)
+    } else {
+        (0., 0.)
+    };
     let output = assets.join(recording);
     let output = if watch {
         output.with_extension("chase")
@@ -179,25 +200,29 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     } else {
         None
     };
-    let splits = simulate(dir, &[map, "0", "0"], |actions, states| {
-        run(
-            actions,
-            states,
-            render,
-            trace,
-            |ms, pose, pixels| {
-                if let Some(view) = &spectator {
-                    save(&output.join(format!("{ms:05}.png")), &view(pose)?)
-                } else {
-                    save(&output.join(format!("{ms:05}.png")), pixels)
-                }
-            },
-            |ms, pixels| match &mut model {
-                Some(cnn) => cnn.keys(ms, pixels, active_goal(request, ms)),
-                None => driver.keys(pixels),
-            },
-        )
-    })?;
+    let splits = simulate(
+        dir,
+        &[map, &x.to_string(), &v.to_string()],
+        |actions, states| {
+            run(
+                actions,
+                states,
+                render,
+                trace,
+                |ms, pose, pixels| {
+                    if let Some(view) = &spectator {
+                        save(&output.join(format!("{ms:05}.png")), &view(pose)?)
+                    } else {
+                        save(&output.join(format!("{ms:05}.png")), pixels)
+                    }
+                },
+                |ms, pixels| match &mut model {
+                    Some(cnn) => cnn.keys(ms, pixels, active_goal(request, ms)),
+                    None => driver.keys(pixels),
+                },
+            )
+        },
+    )?;
     let (checkpoints, _) = campaign(map).ok_or("invalid map")?;
     if checkpoints == 2 {
         println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
@@ -344,10 +369,46 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     Ok(())
 }
 
+pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
+    let [map, seed, candidate, limit] = args else {
+        return Err("usage: a01 --trial MAP SEED CANDIDATE LIMIT_MS".into());
+    };
+    if !matches!(campaign(map), Some((_, true))) {
+        return Err("trial requires a training map".into());
+    }
+    let limit = limit.parse::<usize>()?;
+    if limit == 0 || limit > 60000 || !limit.is_multiple_of(TICK_MS) {
+        return Err("invalid trial limit".into());
+    }
+    let candidate = candidate.parse::<usize>()?;
+    let (x, v) = start(&mut seed.parse()?);
+    let mut model = super::imitation::Cnn::load(dir, "rewarded", None, Influence::Embedding(100))?;
+    model.try_opening(&dir.join(format!("openings/{candidate}.json")))?;
+    let vertices = geometry(&dir.join("..").join(map))?;
+    let render = renderer(&vertices, true)?;
+    let splits = simulate(
+        dir,
+        &[map, &x.to_string(), &v.to_string()],
+        |actions, states| {
+            run_until(
+                actions,
+                states,
+                render,
+                None,
+                |_, _, _| Ok(()),
+                |ms, pixels| model.keys(ms, pixels, 0),
+                limit,
+            )
+        },
+    )?;
+    println!("{}", serde_json::json!({"start":[x,v],"splits":splits}));
+    Ok(())
+}
+
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -748,6 +809,17 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candidate_search_excludes_unseen_tracks() {
+        let args = ["a13", "123", "0", "60000"].map(String::from);
+        assert!(
+            trial(Path::new("."), &args)
+                .unwrap_err()
+                .to_string()
+                .contains("training map")
+        );
+    }
+
     #[test]
     fn experience_excludes_unseen_maps_before_opening_a_checkpoint() {
         for mode in ["paired", "1.5"] {

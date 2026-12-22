@@ -58,6 +58,9 @@ fn main() -> RenderResult<()> {
     if args.first().is_some_and(|s| s == "--recovery") {
         return live::recovery(&dir, &args[1..]);
     }
+    if args.first().is_some_and(|s| s == "--trial") {
+        return live::trial(&dir, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "--experience") {
         return live::experience(&dir, &args[1..]);
     }

@@ -666,3 +666,36 @@ The report checks the parent checkpoint, training schedules and evaluation
 starts. It requires the comparison to fit in the last 100 saved attempts.
 Use `python3 crates/trackmania/continuous.py --rewarded --forever` for
 ongoing [checkpoint-based practice](docs/design.md#sparse-praise-and-personal-improvement).
+
+### Train and recall an opening strategy
+
+Use the rewarded checkpoint and the original `--dataset --intent` cache.
+The search runs 396 independent practice attempts and takes an exclusive
+lock on the rewarded trainer. Keep that trainer paused through evaluation
+to compare against the same starting model.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+python3 crates/trackmania/openings.py --workers 6
+out=local/evaluation/harder
+for mode in rewarded opening; do
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 4 256197 --"$mode" > "$out/$mode-$map.csv"
+    done
+    for map in a03 a04 a10; do
+        target/release/examples/a01 --evaluate "$map" 12 586023 --"$mode" > "$out/extra-$mode-$map.csv"
+    done
+done
+python3 crates/trackmania/opening_report.py
+```
+
+The selected strategies and matching controller weights live under
+`local/a01/openings/current/`. Use `--start SEED TRIAL` to reproduce a
+randomised evaluation start. Omit it for trial zero. For example, the
+following records the 6.48 s finish from the first [opening strategy
+experiment](docs/design.md#learning-an-opening-strategy).
+
+```sh
+target/release/examples/a01 --drive --opening a04 --start 586023 3 --watch
+```

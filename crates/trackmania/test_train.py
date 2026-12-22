@@ -9,6 +9,7 @@ import numpy as np
 
 import train
 import direct
+import openings
 import feedback
 import continuous
 import continuous_report
@@ -28,6 +29,25 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_steering_prior_requires_three_laps_per_bin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i, (n, key) in enumerate([(5, 4), (10, 8), (10, 8), (15, 0)]):
+                path = Path(tmp) / f"{i}.samples"
+                frames = np.zeros((n, 801), np.uint8)
+                frames[:, 0] = key
+                frames[0, 1:] = i
+                frames.tofile(path)
+                paths.append(path)
+            memory = openings.fit(paths, 0)
+            np.testing.assert_allclose(memory["steering"], [.25, 2/3])
+            self.assertEqual([cue[0] for cue in memory["cues"]], list(range(4)))
+
+    def test_opening_search_prefers_finishes_and_faster_times(self):
+        rows = [dict(candidate=i, splits=splits) for i, splits in enumerate(
+            [(5000, 7000, 0), (0, 0, 50000), (0, 0, 12000)])]
+        self.assertEqual(openings.rank(rows, [0, 1, 2]), [2, 1, 0])
+
     def test_anonymous_praise_credits_only_recent_delivered_actions(self):
         best = {}
         awards = feedback.score([feedback.Praise(190, 1.)], best)

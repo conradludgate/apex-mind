@@ -1663,3 +1663,64 @@ error was 0.253 with praise, 0.249 with finish-only practice and
 0.247 at the start. The rewarded teacher's keyboard weights changed
 while the control's stayed fixed. Partial credit supplied new training
 examples without a demonstrable driving advantage on this small run.
+
+### Learning an opening strategy
+
+Can System Two recognise a familiar start and recall a steering plan
+that has worked in practice? Use the sparse reward model at step 116
+as a fixed controller. Fit an additional memory for System Two using
+the seven existing training demonstrations on each of A01, A03, A04
+and A10. No new human runs or student action labels enter this test.
+
+For each 100 ms bin fit mean signed steering (right minus left) across
+demonstrations. Stop when fewer than three have a complete bin. Try
+equal weights and two alternatives that favour shorter laps, raising
+the ratio of fastest duration to each duration to powers 12 or 40.
+Retain the opening road masks as visual cues. At runtime the nearest
+cue within 0.14 root mean square mask error selects a strategy once.
+The controller receives no map identifier, simulator state or replay
+poses. It uses elapsed time to index the selected strategy.
+
+The memory first affects intentions at 600 ms. System One combines the
+recalled steering with its current reactive steering and produces digital
+taps. Its pedal predictions, the 100 ms motor delay and both 50 Hz
+policies stay intact. The reactive controller drives alone if there is
+no matching cue or the plan has ended. A fixed time schedule can go
+out of sync after a crash or a different approach speed.
+
+**Practice.** Search over gain, playback speed and influence. Score a
+finish as 1 plus up to 0.25 for time saved relative to 60 seconds.
+Otherwise score 0.2 per gate plus up to 0.05 per gate for time saved.
+Use the same starts for competing strategies. Start with 16 candidates
+per map on two starts and give the best four another four starts.
+The first round limits A01, A03, A04 and A10 to 40, 36, 12 and 20 seconds
+respectively. A03 reached gates but missed the finish, so extend its
+second round to 60 seconds and include weaker steering guidance.
+
+Keep the two leading candidates per map and generate ten variations
+including delays of up to 400 ms. Score this generation on three fresh
+starts, then give the best three five more. Retain the winner only if it
+finished at least twice in this generation. This selected A03 and A04.
+A10 had isolated finishes in practice. A01 missed its first gate.
+The search trained the recall policy while keeping the transformer
+and CNN weights fixed.
+
+**Matched evaluation.** Allow 60 seconds on every map. The campaign
+includes standard spawn and four random starts per map (256197). The
+additional sample uses 12 random starts per map (586023), excluding
+the repeated standard spawn.
+
+| Sample | Rewarded controller | With recall |
+| --- | ---: | ---: |
+| Campaign, 13 maps | 2/65 | 4/65 |
+| Additional A03 | 5/12 | 7/12 |
+| Additional A04 | 0/12 | 7/12 |
+| Additional A10 | 0/12 | 0/12 |
+
+The campaign gained three finishes and lost one. The added sample
+gained twelve and lost three. All recorded splits outside A03 and A04
+were unchanged. Of the 17 distinct starts per targeted map, A03 improved
+from 7 to 10 finishes and A04 from zero to eight. The fastest A04 finish
+was 6.48 seconds. Neither controller finished on unseen A13–A15.
+The gains are specific to familiar tracks. The additional sample
+overrepresents those tracks, so keep it separate from the campaign.

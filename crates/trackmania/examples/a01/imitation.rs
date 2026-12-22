@@ -1,5 +1,6 @@
 //! Both ghost collection and live inference use the same pixel reduction.
 mod forecast;
+mod opening;
 mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
@@ -316,6 +317,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    opening: Option<opening::Opening>,
     forecast: Option<forecast::Forecast>,
     strategies: Vec<[f32; 256]>,
     model: Model,
@@ -347,15 +349,21 @@ impl Cnn {
         influence: Influence,
     ) -> RenderResult<Self> {
         let folder;
-        let (dir, name, period) = if matches!(name, "continuous" | "rewarded" | "finish-only") {
-            folder = dir.join(name).join("current").canonicalize()?;
-            (folder.as_path(), "predictive", 20)
-        } else if let Some(hz) = frequency(name) {
-            folder = dir.join(name);
-            (folder.as_path(), "predictive", 1000 / hz)
-        } else {
-            (dir, name, 600)
-        };
+        let mut opening = None;
+        let (dir, name, period) =
+            if matches!(name, "continuous" | "rewarded" | "finish-only" | "opening") {
+                let root = if name == "opening" { "openings" } else { name };
+                folder = dir.join(root).join("current").canonicalize()?;
+                if name == "opening" {
+                    opening = Some(opening::Opening::load(&folder.join("model.json"))?);
+                }
+                (folder.as_path(), "predictive", 20)
+            } else if let Some(hz) = frequency(name) {
+                folder = dir.join(name);
+                (folder.as_path(), "predictive", 1000 / hz)
+            } else {
+                (dir, name, 600)
+            };
         let selective = name == "selective";
         let policy = if name == "adaptive" {
             Some(Policy::parse(&fs::read(dir.join("adaptive.json"))?)?)
@@ -430,6 +438,7 @@ impl Cnn {
             }
         }
         Ok(Self {
+            opening,
             forecast: match name {
                 "predictive" => Some(forecast::Forecast::load(dir, 0, period)?),
                 "plan-only" => Some(forecast::Forecast::load(dir, usize::MAX, period)?),
@@ -446,6 +455,11 @@ impl Cnn {
             residual: 0.,
         })
     }
+    pub fn try_opening(&mut self, path: &Path) -> RenderResult<()> {
+        self.opening = Some(opening::Opening::load(path)?);
+        Ok(())
+    }
+
     pub fn recovery(dir: &Path, name: &str, enable_at: usize) -> RenderResult<Self> {
         let mut cnn = Self::load(dir, name, None, Influence::Embedding(100))?;
         cnn.forecast.as_mut().unwrap().enable_at = enable_at;
@@ -525,6 +539,14 @@ impl Cnn {
             self.history.pop_front();
         }
         self.history.push_back(now);
+        if let Some((target, strength)) =
+            self.opening.as_mut().and_then(|plan| plan.update(ms, &now))
+        {
+            let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
+            let reactive = ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
+            let steering = reactive + strength * (target - reactive);
+            return taps([gas, brake, 0., steering], 1., &mut self.residual);
+        }
         keyboard(
             logits,
             self.model.steering_gain.unwrap_or(1.),
