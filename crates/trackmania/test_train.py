@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 import train
+import planner
 import vocabulary as vocab
 from vocabulary_report import coverage, usage
 import manoeuvres as moves
@@ -171,6 +172,34 @@ class TrainingTests(unittest.TestCase):
         mirrored = train.predict(params, images[:, :, :, ::-1], moves.MIRROR[ids])
         np.testing.assert_allclose(original, mirrored[:, [0, 1, 3, 2]])
         np.testing.assert_allclose(original[::6], train.predict(params, images)[::6])
+
+    def test_planner_observes_only_the_prior_window_and_resets(self):
+        images = np.broadcast_to(np.arange(91)[:, None, None, None], (91, 2, 20, 40))
+        snapshots = planner.snapshots(images)
+        np.testing.assert_array_equal(snapshots[:, :, 0, 0],
+                                      [[0, 0, 0], [30, 15, 0], [60, 45, 30]])
+        params = [np.zeros((2400, 64)), np.zeros(64), np.zeros((64, 64)), np.arange(64)]
+        np.testing.assert_array_equal(planner.messages(params, images),
+                                      np.repeat([0, 64], [30, 61]))
+        self.assertFalse(planner.messages(params, images[:30]).any())
+
+    def test_planner_labels_follow_decisions_and_skip_short_tails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "a01" / "intent"
+            folder.mkdir(parents=True)
+            path = folder / "lap.samples"
+            samples = np.zeros((66, 801), np.uint8)
+            samples[0, 1] = 64
+            samples[1:, 1:] = 32
+            samples.tofile(path)
+            profile = folder / "train.csv"
+            profile.write_text("map,lap,request_ms,token,reflected\n"
+                               "a01,lap,0,2,4\na01,lap,600,56,62\n")
+            x, y = planner.examples([path], profile, mirror=True)
+        np.testing.assert_array_equal(y, [56, 62])
+        self.assertEqual(x[0, 0], 1)
+        self.assertEqual(x[1, 39], 1)
+        self.assertEqual(x.sum(), 6)
 
     def test_vocabulary_channel_is_discrete_and_resets_at_lap_boundaries(self):
         with tempfile.TemporaryDirectory() as tmp:

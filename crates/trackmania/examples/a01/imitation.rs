@@ -33,6 +33,7 @@ struct Model {
     tokens: Option<Vec<Vec<f32>>>,
     #[serde(default)]
     independent_tokens: bool,
+    planner: Option<Planner>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -167,16 +168,100 @@ fn token_rows(tokens: Vec<Vec<f32>>, size: usize) -> RenderResult<Vec<[f32; 256]
         .collect()
 }
 
+// Every 600 ms publish the pending message and start the next prediction.
+// Only this screen history is available to the planner.
+#[derive(serde::Deserialize)]
+struct Planner {
+    weights: [Vec<f32>; 4],
+    check: Vec<u8>,
+    logits: Vec<f32>,
+}
+
+impl Planner {
+    fn predict(&self, input: &[f32]) -> [f32; 64] {
+        let [a, b, c, d] = &self.weights;
+        let hidden = linear::<64>(input, a, b).map(|v| v.max(0.));
+        linear(&hidden, c, d)
+    }
+
+    fn validate(&self) -> RenderResult<()> {
+        if self.weights.each_ref().map(Vec::len) != [2400 * 64, 64, 64 * 64, 64]
+            || self.check.len() != 2400
+            || self.logits.len() != 64
+        {
+            return Err("unexpected planner shape".into());
+        }
+        let input: Vec<_> = self.check.iter().map(|&x| x as f32 / 64.).collect();
+        if self
+            .predict(&input)
+            .iter()
+            .zip(&self.logits)
+            .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.001)
+        {
+            return Err("planner prediction disagrees with trainer".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Planning {
+    previous: Option<[u8; 800]>,
+    older: Option<[u8; 800]>,
+    pending: usize,
+    active: usize,
+}
+
+impl Planning {
+    fn update(
+        &mut self,
+        ms: usize,
+        now: &[u8; 800],
+        predict: impl FnOnce(&[f32]) -> [f32; 64],
+    ) -> usize {
+        if ms.is_multiple_of(300) {
+            if ms.is_multiple_of(600) {
+                self.active = self.pending;
+                let input: Vec<_> = [
+                    now,
+                    self.previous.as_ref().unwrap_or(now),
+                    self.older.as_ref().unwrap_or(now),
+                ]
+                .into_iter()
+                .flatten()
+                .map(|&x| x as f32 / 64.)
+                .collect();
+                let logits = predict(&input);
+                let best =
+                    (1..64).fold(0, |best, i| if logits[i] > logits[best] { i } else { best });
+                self.pending = best + 1;
+            }
+            self.older = self.previous.replace(*now);
+        }
+        self.active
+    }
+}
+
 pub struct Cnn {
     strategies: Vec<[f32; 256]>,
     model: Model,
+    planning: Planning,
     history: VecDeque<[u8; 800]>,
     residual: f32,
 }
 
 impl Cnn {
-    pub fn load(path: &Path, size: Option<usize>) -> RenderResult<Self> {
+    pub fn load(path: &Path, size: Option<usize>, planned: bool) -> RenderResult<Self> {
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if planned != model.planner.is_some() {
+            return Err("unexpected planner mode".into());
+        }
+        let size = if let Some(planner) = &model.planner {
+            planner.validate()?;
+            Some(64)
+        } else {
+            size
+        };
         if model.independent_tokens != size.is_some() {
             return Err("incompatible vocabulary mode".into());
         }
@@ -225,12 +310,17 @@ impl Cnn {
         Ok(Self {
             strategies,
             model,
+            planning: Planning::default(),
             history: VecDeque::new(),
             residual: 0.,
         })
     }
-    pub fn keys(&mut self, pixels: &[u8], slot: usize) -> u8 {
+    pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
         let now = image(pixels);
+        let slot = match &self.model.planner {
+            Some(planner) => self.planning.update(ms, &now, |x| planner.predict(x)),
+            None => slot,
+        };
         let previous = self.history.front().unwrap_or(&now);
         let logits = self.model.predict(&now, previous, &self.strategies[slot]);
         // Independent IDs have no defined mirror partner.
@@ -274,6 +364,32 @@ impl Cnn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planner_holds_each_prediction_until_the_next_window() {
+        let mut state = Planning::default();
+        let mut calls = 0;
+        for ms in (0..1800).step_by(20) {
+            let slot = state.update(ms, &[(ms / 300) as u8; 800], |x| {
+                assert_eq!(ms, calls * 600);
+                let expected = if calls == 0 {
+                    [0, 0, 0]
+                } else {
+                    [calls * 2, calls * 2 - 1, calls * 2 - 2]
+                };
+                for (frame, value) in x.chunks_exact(800).zip(expected) {
+                    assert_eq!(frame, [value as f32 / 64.; 800]);
+                }
+                let mut logits = [0.; 64];
+                logits[63 - calls] = 1.;
+                calls += 1;
+                logits
+            });
+            assert_eq!(slot, [0, 64, 63][ms / 600]);
+        }
+        assert_eq!(calls, 3);
+        assert_eq!(Planning::default().update(0, &[0; 800], |_| [0.; 64]), 0);
+    }
 
     #[test]
     fn independent_tables_include_silence_and_exactly_the_requested_slots() {

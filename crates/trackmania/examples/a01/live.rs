@@ -65,7 +65,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
         && let Some(name) = flag.strip_prefix("--")
         && (matches!(
             name,
-            "multi" | "pool" | "intent" | "learned" | "vocabulary" | "control"
+            "multi" | "pool" | "intent" | "learned" | "vocabulary" | "control" | "system-two"
         ) || vocabulary_size(name).is_some())
     {
         return (Some(name), rest);
@@ -91,7 +91,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -104,7 +104,13 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         None
     };
     let mut model = name
-        .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json")), vocabulary_size(n)))
+        .map(|n| {
+            super::imitation::Cnn::load(
+                &dir.join(format!("{n}.json")),
+                vocabulary_size(n),
+                n == "system-two",
+            )
+        })
         .transpose()?;
     let mut driver = Driver::default();
     let mut recording = name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive"));
@@ -143,7 +149,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
                 }
             },
             |ms, pixels| match &mut model {
-                Some(cnn) => cnn.keys(pixels, active_goal(request, ms)),
+                Some(cnn) => cnn.keys(ms, pixels, active_goal(request, ms)),
                 None => driver.keys(pixels),
             },
         )
@@ -222,7 +228,7 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -249,7 +255,8 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         } else {
             start(&mut seed)
         };
-        let mut model = super::imitation::Cnn::load(&model_path, vocabulary_size(name))?;
+        let mut model =
+            super::imitation::Cnn::load(&model_path, vocabulary_size(name), name == "system-two")?;
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -260,7 +267,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                     &render,
                     None,
                     |_, _, _| Ok(()),
-                    |ms, pixels| model.keys(pixels, active_goal(request, ms)),
+                    |ms, pixels| model.keys(ms, pixels, active_goal(request, ms)),
                 )
             },
         )?;

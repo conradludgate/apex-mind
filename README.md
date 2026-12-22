@@ -371,3 +371,27 @@ for size in 5 16 32 64 128; do
     done
 done
 ```
+
+### Train System Two from demonstrations
+
+Use the seed 42 independent 64-token model and its window profiles from
+the sweep. To train just this pair from cached `--dataset --intent`
+samples and evaluate on matched starts, run the following.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+python3 crates/trackmania/vocabulary.py --size 64 --seed 42
+python3 crates/trackmania/planner.py
+cargo build --locked --release --example a01
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    target/release/examples/a01 --evaluate "$map" 4 2026 --vocab-64 > "local/evaluation/planner/alone-$map.csv"
+    target/release/examples/a01 --evaluate "$map" 4 2026 --system-two > "local/evaluation/planner/$map.csv"
+done
+```
+
+The trainer fits four planners with the same frozen driver. Each seed's
+`tokens.csv` and `keys.csv` under `local/evaluation/planner/` compare
+predictions with held-out replays. Rust loads the seed 42 pair from
+`local/a01/system-two.json`. Try `target/release/examples/a01 --drive
+--system-two a03 --watch` to watch it. The planner supplies its own
+messages, so omit `--request`. See the [planner results](docs/design.md#predicting-messages-with-system-two).

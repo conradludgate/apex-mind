@@ -896,3 +896,66 @@ vocabulary size, the policies finished 5, 5, 4, 6 and 4 of 65 trials.
 Every finish was on A03 or A10. Each scored 0/15 on unseen A13–A15.
 This tests driving in silence. It gives little evidence for choosing
 a vocabulary size and leaves the value of a learned planner open.
+
+### Predicting messages with System Two
+
+Can a planner infer the next 64-slot request from the same screen history
+available during driving? Freeze the seed 42 System One model, token table
+and demonstration encoder. The planner learns to predict one ID ahead.
+This is a first test of delayed guidance. It has no route memory or
+reinforcement learning yet.
+
+Every 600 ms, take the current 40 × 20 road mask and masks from 300 and
+600 ms earlier. Repeat the initial mask for missing history. Flatten the
+three masks and use a 2,400 → 64 → 64 network with a ReLU hidden layer
+and categorical cross entropy. Train for 20 epochs using Adam at 0.001
+with batches of 64, including mirrored images labelled by the encoder on
+reflected motion. Use the same 70 training and 20 validation laps as the
+vocabulary sweep. There are 2,256 eligible training windows before
+reflection and 659 validation windows. Omit the initial window and
+unlabelled final fragments shorter than 300 ms from token scoring.
+
+At 0 ms, System One starts silent and System Two predicts the message for
+600–1,200 ms. At 600 ms the planner publishes that ID and starts the next
+prediction. System One first applies keys influenced by the message at
+700 ms. Each lap resets the snapshots, pending ID and published ID.
+The planner uses no poses, map identity, human keys or future observations
+at inference. Replay motion supplies the offline targets only. In both
+replay key evaluation and live driving the planner keeps publishing on
+schedule even if the lap ends partway through the last window.
+
+#### Held-out demonstrations
+
+Across planner seeds 42–45, top-one accuracy averaged 41.73% (39.30–42.94%).
+Always choosing the most frequent training ID, 64, scored 33.38%. The
+planner recognised 68% of ID 64 windows but only 29% of the remaining
+windows. Recall was 48% and 50% for accelerating left and right (56 and
+62), and 21% and 12% for sharper left and right (6 and 63).
+
+Compare predictions on all 20,314 held-out frames. Exact requires all four
+keys to match. Steering restricts that score to frames with demonstrated
+steering. False steering counts frames where the model predicted either
+direction when the demonstrator held neither. These measures threshold
+raw key probabilities at 0.5 before live steering tap conversion.
+
+| Guidance | Exact | Steering | False steering ↓ | Key BCE ↓ |
+| --- | ---: | ---: | ---: | ---: |
+| System One alone | 64.61% | 16.30% | 3.88% | 1.237 |
+| Constant ID 64 after startup | 62.62% | 3.30% | 0.20% | 1.780 |
+| System Two, four-seed mean | 62.96% | 31.24% | 15.53% | 1.572 |
+
+The planner improves agreement during turns but asks for too much
+steering elsewhere. To test whether selective guidance helps, train a
+silence decision on training laps and compare with continuous requests
+under the same planning and motor delays.
+
+#### Matched live driving
+
+Run planner seed 42 against the identical frozen driver with silence on
+one standard and four random starts per map (start seed 2026, elevated
+camera, 60 s limit). The solo driver finished 6/65, three on A03 and
+three on A10. With System Two it finished 3/65, all on A03. Only one
+start finished in both conditions. Two finishes were unique to the
+planner and five were unique to the solo driver. Both scored 0/15 on
+unseen A13–A15. With one live planner seed and few finishes, these
+results favour keeping the planner experimental.
