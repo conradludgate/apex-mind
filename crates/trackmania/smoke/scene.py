@@ -1,4 +1,4 @@
-"""Export the local A01 collision mesh and fastest campaign ghost via TMNF-C."""
+"""Export the local collision mesh and fastest campaign ghost via TMNF-C."""
 import hashlib
 from pathlib import Path
 import struct
@@ -6,8 +6,9 @@ import subprocess
 import sys
 
 local = Path(__file__).resolve().parents[3] / "local"
-assets = local / "a01"
-challenge = local / "tmnf/app/GameData/Tracks/Campaigns/Nations/White/A01-Race.Challenge.Gbx"
+name = sys.argv[2] if len(sys.argv) > 2 else "A01"
+assets = local / name.lower()
+challenge = local / f"tmnf/app/GameData/Tracks/Campaigns/Nations/White/{name}-Race.Challenge.Gbx"
 header, *events = (assets / "ghost-0.txt").read_text().splitlines()
 # The exporter samples before integration. Include the final post-finish pose.
 ticks = int(header.split()[-1]) // 10 + 1
@@ -23,7 +24,7 @@ exporter = Path(sys.argv[1])
 schedule = exporter.parent / "controls.bin"
 schedule.write_bytes(inputs)
 subprocess.run([
-    exporter, assets / "A01.tmnftrack", assets / "A01.tmnfroute",
-    assets / "A01.tmnfvehicle", schedule, hashlib.sha256(challenge.read_bytes()).hexdigest(),
-    "a01", assets / "scene.json",
+    exporter, assets / f"{name}.tmnftrack", assets / f"{name}.tmnfroute",
+    assets / f"{name}.tmnfvehicle", schedule, hashlib.sha256(challenge.read_bytes()).hexdigest(),
+    name.lower(), assets / "scene.json",
 ], check=True)

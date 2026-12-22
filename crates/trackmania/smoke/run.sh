@@ -9,7 +9,7 @@ export TMPDIR="$build"
 mode=--gravity
 name=gravity
 assets="$root/../../../local/a01"
-if [ "${1:-}" = --a01 ] || [ "${1:-}" = --scene ] || [ "${1:-}" = --live ]; then
+if [ "${1:-}" = --a01 ] || [ "${1:-}" = --scene ] || [ "${1:-}" = --live ] || [ "${1:-}" = --transfer ]; then
     mode=$1
     shift
     name=a01
@@ -38,15 +38,31 @@ if [ "$name" = a01 ]; then
     set -- "$@" -DTMNF_GAME_MASK="$assets/game-mask.bin"
 fi
 cmake -S "$src" -B "$build/native" "$@"
+if [ "$mode" = --transfer ]; then
+    export DOTNET_CLI_HOME="$build"
+    export TMNF_BUILD_TRACK_CACHE="$src/third_party/build_track_cache"
+    dotnet build -c Release "$src/tools/build_track/GbxDump" \
+        --source https://nuget.gbx.tools/v3/index.json --source https://api.nuget.org/v3/index.json
+    python3 "$root/extract.py" A02
+    python3 "$root/extract.py" A03
+    python3 "$root/transfer.py" "$src"
+    cmake --build "$build/native" --target export_viewer_scene --parallel 4
+    for map in A02 A03; do
+        python3 "$root/scene.py" "$build/native/export_viewer_scene" "$map"
+    done
+fi
 if [ "$mode" = --scene ]; then
     cmake --build "$build/native" --target export_viewer_scene --parallel 4
     python3 "$root/scene.py" "$build/native/export_viewer_scene"
     exit
 fi
 cmake --build "$build/native" --target tmnf_physics --parallel 4
-if [ "$mode" = --live ]; then
+if [ "$mode" = --live ] || [ "$mode" = --transfer ]; then
     cc -std=c11 -Wall -Wextra -ffp-contract=off -DAPEX_LIVE -I"$src/src" \
         "$root/a01.c" "$build/native/libtmnf_physics.a" -lm -o "$assets/a01-live"
+    if [ "$mode" = --transfer ]; then
+        python3 "$root/check_transfer.py"
+    fi
     exit
 fi
 cc -std=c11 -Wall -Wextra -ffp-contract=off -I"$src/src" -c "$root/$name.c" -o "$build/test.o"

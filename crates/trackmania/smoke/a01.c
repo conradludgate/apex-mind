@@ -2,6 +2,8 @@
 #include "world.h"
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <math.h>
 
 // SHA-256 of the Nations campaign A01-Race.Challenge.Gbx.
 static const uint8_t a01[32] = {
@@ -27,21 +29,71 @@ static int observe(TmnfWorld *world, Lap lap) {
            fflush(stdout) == 0;
 }
 
-int main(void) {
+static const uint8_t a02[32] = {
+    0xdc, 0xbb, 0x13, 0x76, 0xdc, 0xbd, 0x10, 0xa6,
+    0x01, 0x8e, 0x26, 0xd6, 0x99, 0x1e, 0xf0, 0x15,
+    0x57, 0x17, 0xfa, 0x27, 0xa5, 0x7a, 0xed, 0x27,
+    0x23, 0x6b, 0x95, 0xa5, 0x87, 0x6a, 0x9d, 0x80,
+};
+static const uint8_t a03[32] = {
+    0x62, 0x62, 0xc9, 0xb7, 0x8c, 0x74, 0xdd, 0x1e,
+    0xee, 0x41, 0x54, 0x23, 0x47, 0x14, 0x05, 0x19,
+    0x3a, 0xb5, 0x78, 0xb6, 0x87, 0x51, 0x5c, 0x6d,
+    0x09, 0x3d, 0xe1, 0x7b, 0x37, 0x88, 0x5c, 0xd3,
+};
+
+// The start lines on these maps are horizontal. Local +Z points forward.
+// Keep the live, committed and temporary rigid-body states in sync.
+static void offset_start(CHmsDyna *dyna, float lateral, float speed) {
+    CHmsStateDyna *s = dyna->liveState;
+    const float *m = s->rot.m;
+    s->pos.x += lateral * m[0];
+    s->pos.z += lateral * m[6];
+    s->linVel.x += speed * m[2];
+    s->linVel.z += speed * m[8];
+    dyna->stateB->pos = dyna->tempState.pos = s->pos;
+    dyna->stateB->linVel = dyna->tempState.linVel = s->linVel;
+}
+
+static float number(const char *arg, float low, float high) {
+    char *end;
+    float v = strtof(arg, &end);
+    if (end == arg || *end || !isfinite(v) || v < low || v > high) exit(2);
+    return v;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 1 && argc != 4) return 2;
+    const char *name = argc == 1 ? "a01" : argv[1];
+    const uint8_t *hash = !strcmp(name, "a01") ? a01 :
+                          !strcmp(name, "a02") ? a02 :
+                          !strcmp(name, "a03") ? a03 : NULL;
+    if (!hash) return 2;
 #else
 Lap apex_drive(const uint8_t *buttons, size_t count) {
+    const char *name = "a01";
+    const uint8_t *hash = a01;
 #endif
     if (!World_HasLocalAssets()) abort();
-    TmnfTrack *track = TmnfTrack_Load("local/a01/A01.tmnftrack", a01);
-    TmnfRoute *route = TmnfRoute_Load("local/a01/A01.tmnfroute", a01);
-    TmnfWorld *world = World_Create(track, "local/a01/A01.tmnfvehicle");
+    char path[64];
+    snprintf(path, sizeof(path), "local/%s/A%s.tmnftrack", name, name+1);
+    TmnfTrack *track = TmnfTrack_Load(path, hash);
+    snprintf(path, sizeof(path), "local/%s/A%s.tmnfroute", name, name+1);
+    TmnfRoute *route = TmnfRoute_Load(path, hash);
+    snprintf(path, sizeof(path), "local/%s/A%s.tmnfvehicle", name, name+1);
+    TmnfWorld *world = World_Create(track, path);
     TmnfPhysicsWorld *physics = World_GetPhysicsWorld(world);
+#ifdef APEX_LIVE
+    if (argc == 4)
+        offset_start(physics->corpora[0].dyna, number(argv[2], -0.75f, 0.75f), number(argv[3], 0, 5));
+#endif
     physics->route = route;
     TmnfRaceState race = {0};
     TmnfRace_Reset(route, &race, physics->corpora[0].collision_corpus->live_iso);
 
     Lap lap = {0};
 #ifdef APEX_LIVE
+    if (argc == 4 && fwrite(name, 1, 3, stdout) != 3) return 1;
     int keys;
     while (observe(world, lap) && !race.finished && (keys = getchar()) != EOF) {
 #else
