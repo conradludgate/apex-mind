@@ -38,18 +38,59 @@ history, its own previous commands and any applicable plan. It can estimate the
 current state from that history, correct a slide or drive without a plan.
 Only System One issues actions. It never waits for the planner.
 
-The baseline delay from observing an event to the first action influenced by
-that event is **100 ms**. Decision frequency is independent of this delay.
-For a first simulation, delay observations by 100 ms and apply the resulting
-command on the next eligible tick. At 100 Hz, an event sampled at 420 ms can
-influence the command at 520 ms. Decisions continue every 10 ms in between.
-At 360 km/h the car travels 10 metres in that reaction window.
+### Simulation time and reaction latency
 
-Use simulation time for replay. Record capture, delivery, decision and application
-times separately. If a profile splits the delay across perception and motor
-execution, the nominal components must still sum to 100 ms. Track extra jitter,
-tick rounding and live computation overruns separately. Previously scheduled
-actions can still occur during the delay.
+The engine advances a discrete event clock. Wall time may vary from tick to
+tick. If rendering or inference takes longer than expected, pause the world
+until the result is needed and ready. Hold early results until their scheduled
+delivery. Never drop observations to catch up with a wall clock. Fix the
+computation budget per decision so a slower host grants no extra deliberation.
+
+| Stage | Proposed cadence | Nominal delay |
+| --- | --- | --- |
+| Physics and key application | 100 Hz | 10 ms tick boundaries |
+| Frame capture and visual processing | 50 Hz | 40 ms |
+| System One decision | 50 Hz | 30 ms |
+| Motor execution | 100 Hz | 30 ms |
+| System Two revision | 2 Hz | 500–2,000 ms |
+
+The baseline from frame capture to a reactive action is **100 ms**. A frame
+captured at 420 ms becomes available at 460 ms. System One issues an intention
+at 490 ms and the motor model can apply it at 520 ms. At 360 km/h the car
+covers 10 metres in that interval. A change just after capture can take up to
+another frame period to be seen. The 100 ms budget includes all three stages.
+
+At a physics boundary, publish due results, apply due key transitions and
+sample the current world before advancing it with the new keys. A decision
+sees only data available at its start. Break ties consistently and round
+off-grid delivery times up to the next eligible tick. Record source and
+delivery times separately. A planner that takes 15 seconds to compute a
+one-second revision still publishes it 100 physics ticks after starting.
+
+### From the screen to a decision
+
+The first proposed observation is a 320 × 180 RGB chase-camera image. A
+player-visible speedometer, timer and checkpoint splits can be drawn into
+the image. Only the renderer and evaluation harness see exact transforms,
+velocities, depth buffers, replay controls or route geometry. Both systems
+learn motion from successive images and their own command history.
+
+1. A small residual CNN with four stride-two stages maps the image to a
+   12 × 20 grid of 256-channel features. Retain spatial position when
+   flattening the grid into 240 tokens.
+2. Cross-attention uses those tokens as keys and values. Queries come from
+   visual salience, the driver's previous recurrent state and the most recent
+   available strategy. Keep an independent reactive path so the planner
+   cannot hide a sudden obstacle. Pool the outputs into 256 visual features.
+3. Concatenate the visual features, a persistent 256-value strategy and four
+   previous intended key states. A GRU with 512 hidden units consumes these
+   516 values and proposes the next key states. Reset transient state on restart.
+
+For a jump, System Two might direct attention to the landing while System One
+keeps checking the ramp edges. Compare with unguided attention at the same
+compute budget. Inspect attention maps alongside driving outcomes. A heatmap
+alone cannot show which pixels caused a decision. A later experiment could
+give the player a high-resolution crop and lower-resolution peripheral vision.
 
 ## System Two plans ahead
 
@@ -60,7 +101,15 @@ A missed checkpoint approach, unexpected landing or persistent departure from
 the intended line can trigger a revision. Planning takes longer than a reactive
 decision. Give it an explicit time budget and a configurable publication delay.
 
-A plan is a sequence of goals with tolerances. Each revision carries a run ID,
+A candidate planner is a transformer over a compressed history of visual
+features, recurrent states, intended actions, observed outcomes and memories
+of earlier attempts. It shares a persistent strategy embedding with System One.
+An initial split could allocate 128 values to driving intent, 64 to attention
+guidance, 16 to risk preference and 48 to longer-term context. Compare this
+with an unconstrained embedding of equal size. Before the first plan arrives
+use a neutral vector. Only the published vector can guide attention.
+
+Conceptually, a plan is a sequence of goals with tolerances. Each revision carries a run ID,
 source observation time, revision number, availability time and validity conditions.
 Publish complete revisions atomically. System One keeps the last applicable plan
 while a replacement is pending. Reject results from previous runs, superseded
@@ -91,25 +140,33 @@ Start with small perturbations during both training and evaluation. Keep a
 noise-free profile for controlled comparisons. The following values are
 experimental starting points. Human driving traces would be needed to calibrate them.
 
-| Source | Initial Trackmania profile |
+### Persistent keyboard control
+
+Use four independent keys for accelerate, brake, left and right. Simultaneous
+acceleration and braking are valid. Each output expresses a desired held
+state. A change queues a press or release. Repeated requests for the same
+state leave the key alone, so holding a turn does not require a fresh random
+draw every tick. Restart and respawn can have separate policies later.
+
+Track intended, pending and applied states independently. Preserve the order
+of transitions per key and enforce configurable minimum press and release
+durations. Delay short taps to respect these limits. Keep a held key down
+through missing frames. Reset clears the queue and releases every key.
+Only the recorder sees the applied commands directly.
+
+| Source | Initial Trackmania experiment |
 | --- | --- |
-| Position, speed and heading error | Standard deviations of 0.10 m, 0.5 km/h and 0.3° |
-| Observation loss | 0.5% of samples at 100 Hz |
-| Reaction time | Mean 100 ms, standard deviation 12 ms |
-| Steering error | Standard deviation 0.015 on a −1 to 1 axis, correlation time 150 ms |
-| Steering bias | Standard deviation 0.005, sampled once per run |
-| Button timing error | Standard deviation 8 ms |
+| Perception | Mild pixel noise, occasional blur and missing frames |
+| Frame loss | 1% at 50 Hz |
+| Total reaction time | Mean 100 ms, target standard deviation 12 ms |
+| Key timing | 8 ms standard deviation within the total jitter budget |
+| Motor persistence | Occasional late releases and correlated timing bias |
 
-A dropped sample leaves a gap. Preserve the timestamp of the last good reading
-so the policy knows its age. Scale loss rates with elapsed time when changing
-sample frequency. Keep deliveries causal and discard stale arrivals.
-
-Use smoothly varying errors for steering. For elapsed time Δt and correlation
-time τ, set ρ = exp(−Δt/τ) and update the error with
-`e = ρ e + σ sqrt(1 − ρ²) z`, drawing a fresh standard normal z.
-Add the run bias, enforce a steering rate limit and clamp to the legal range.
-For digital controls, perturb edge timing while preserving press and release order.
-Record the intended and applied commands separately.
+Preserve timestamps across gaps. Scale loss probability with elapsed time
+when changing sample frequency. Keep deliveries causal and discard stale
+arrivals. Measure the resulting latency distribution after tick rounding
+and minimum holds. Calibrate against human input traces. An analog-control
+experiment could use rate-limited steering with slowly drifting bias.
 
 Give perception, motor control and planning independent random streams derived
 from a run seed. Record the profile, model versions, initial state, observations,
@@ -146,7 +203,7 @@ Start with the free game's Stadium campaign. At 100 Hz each physics tick
 lasts 10 ms, so System One's baseline delay is ten ticks. Keep the engine's
 delay in units of time and let the adapter handle tick boundaries.
 
-The first headless simulator to evaluate is [TMNF-C](https://github.com/adonis-singh/TMNF-C).
+The headless replay harness uses [TMNF-C](https://github.com/adonis-singh/TMNF-C).
 Its C simulator can step independent races on the CPU from local snapshots.
 The [asset preparation guide](https://github.com/adonis-singh/TMNF-C/blob/main/docs/LOCAL_ASSETS.md)
 requires installed game packs and a running game under Wine with TMInterface
@@ -154,12 +211,17 @@ to capture track, vehicle and route data. Reuse those snapshots for headless
 runs. Keep captures, extracted assets and binaries containing game data out
 of the repository.
 
-Before choosing a Rust integration, replay recorded inputs on A01-Race from
-a fixed start. Compare position, velocity, checkpoint times and finish time
-against a game recording. Repeat from a saved state, then change one steering
-input and check that the trajectories diverge. Record simulator and game
-versions alongside any mismatch. Keep exact state and rewind confined to
-the experiment harness.
+The [A01 harness](../crates/trackmania/smoke/A01.md) compares both splits
+and the finish for each of four campaign ghosts. The [wgpu example](../crates/trackmania/examples/a01/)
+uses the fastest ghost to render the exported collision mesh and a simplified
+car into an offscreen texture. Frame zero uses the spawn pose. The final pose
+is at 24,540 ms. At 50 Hz this yields 1,228 images including both endpoints.
+
+This checks camera geometry and pixel readback. The prototype uses synthetic
+materials and has no HUD, original decorative meshes or learned driver.
+For closed-loop practice, supply each current pose from the running simulation
+and deliver RGB frames through the perception queue. Keep the recorded future
+and reference line inaccessible to the player.
 
 [ForeverValidator](https://github.com/Skycrafter-dev/ForeverValidator) also
 supports stepping and rewinding Stadium simulations. Its documented setup
@@ -182,6 +244,13 @@ baseline for players with only Nations Forever.
 4. Report finish rate, median and best valid time, resets, recovery time and
    missed deadlines. Keep the attempt budget fixed so failed runs remain visible.
 
-The simulator integration, practice and planning budgets, and learning
-algorithms remain open. Start with scripted policies
-to test the timing contract before choosing a model or training stack.
+## Training sequence
+
+Start with scripted policies to test scheduling. Train the encoder to predict
+future visual features and apparent motion, then imitate human controls with
+the reaction delay accounted for in frame-to-action alignment. The four ghosts
+are useful pipeline checks. Collect more varied demonstrations before assessing
+generalisation. Use closed-loop practice to learn recovery from mistakes, then
+train strategic guidance and test whether repeated strategies can become
+reactive skills. PyTorch training and a Rust inference backend are candidates.
+Model sizes, delays and training budgets remain experiments.
