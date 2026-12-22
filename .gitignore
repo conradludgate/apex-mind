@@ -1,2 +1,5 @@
 /target/
 /.scratch/
+
+# Local game files and simulator captures
+/local/
