@@ -30,6 +30,7 @@ struct Model {
     steering_gain: Option<f32>,
     drift_check: Option<[f32; 4]>,
     embeddings: Option<BTreeMap<Goal, Vec<f32>>>,
+    tokens: Option<Vec<Vec<f32>>>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -78,6 +79,28 @@ pub enum Goal {
 }
 
 impl Goal {
+    // These slots share reflection rules, not meanings, across vocabularies.
+    const SLOTS: [Self; 6] = [
+        Self::Neutral,
+        Self::Straight,
+        Self::Left,
+        Self::Right,
+        Self::DriftLeft,
+        Self::DriftRight,
+    ];
+
+    pub fn token(name: &str) -> RenderResult<Self> {
+        match name {
+            "neutral" => Ok(Self::Neutral),
+            "token-1" => Ok(Self::SLOTS[1]),
+            "token-2" => Ok(Self::SLOTS[2]),
+            "token-3" => Ok(Self::SLOTS[3]),
+            "token-4" => Ok(Self::SLOTS[4]),
+            "token-5" => Ok(Self::SLOTS[5]),
+            _ => Err("expected neutral or token-1 through token-5".into()),
+        }
+    }
+
     pub fn parse(name: &str) -> RenderResult<Self> {
         Ok(match name {
             "neutral" => Self::Neutral,
@@ -121,8 +144,7 @@ impl Goal {
 type Strategies = [[f32; 256]; 6];
 
 fn strategies(table: Option<&BTreeMap<Goal, Vec<f32>>>) -> RenderResult<Strategies> {
-    use Goal::*;
-    let goals = [Neutral, Straight, Left, Right, DriftLeft, DriftRight];
+    let goals = Goal::SLOTS;
     let Some(table) = table else {
         return Ok(goals.map(Goal::fixed));
     };
@@ -134,7 +156,7 @@ fn strategies(table: Option<&BTreeMap<Goal, Vec<f32>>>) -> RenderResult<Strategi
         }
         rows[goal as usize].copy_from_slice(row);
     }
-    if rows[Neutral as usize] != [0.; 256] {
+    if rows[Goal::Neutral as usize] != [0.; 256] {
         return Err("expected zero neutral embedding".into());
     }
     Ok(rows)
@@ -149,7 +171,16 @@ pub struct Cnn {
 
 impl Cnn {
     pub fn load(path: &Path) -> RenderResult<Self> {
-        let model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if let Some(tokens) = model.tokens.take() {
+            if tokens.len() != Goal::SLOTS.len()
+                || model.embeddings.is_some()
+                || model.drift_check.is_none()
+            {
+                return Err("invalid vocabulary checkpoint".into());
+            }
+            model.embeddings = Some(Goal::SLOTS.into_iter().zip(tokens).collect());
+        }
         if model.weights.each_ref().map(Vec::len)
             != [32 * 8, 8, (171 * 8 + 256) * 32, 32, 32 * 4, 4]
             || model.check.len() != 1600

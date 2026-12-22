@@ -6,6 +6,7 @@ import unittest
 import numpy as np
 
 import train
+import vocabulary as vocab
 import manoeuvres as moves
 
 
@@ -169,6 +170,49 @@ class TrainingTests(unittest.TestCase):
         mirrored = train.predict(params, images[:, :, :, ::-1], moves.MIRROR[ids])
         np.testing.assert_allclose(original, mirrored[:, [0, 1, 3, 2]])
         np.testing.assert_allclose(original[::6], train.predict(params, images)[::6])
+
+    def test_vocabulary_channel_is_discrete_and_resets_at_lap_boundaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for n in [36, 48]:
+                path = Path(tmp) / f"{n}.samples"
+                path.write_bytes(bytes(n * 801))
+                poses = np.zeros((n, 8), "<f4")
+                poses[:, 2] = np.arange(n)
+                poses[:, 7] = 1
+                poses.tofile(path.with_suffix(".poses"))
+                paths.append(path)
+            x, indices, _ = vocab.windows(paths)
+        np.testing.assert_array_equal(indices, np.repeat([0, -1, 1, 2], [30, 6, 30, 18]))
+        enc = vocab.Encoder(x, indices, 42)
+        ids = enc.encode(x, indices)
+        self.assertEqual(len(set(ids[:30])), 1)
+        self.assertTrue((ids[:30] > 0).all())
+        self.assertFalse(ids[30:36].any())
+        both = enc.select(np.arange(2 * len(indices)))
+        np.testing.assert_array_equal(both, np.concatenate([ids, moves.MIRROR[ids]]))
+
+    def test_vocabulary_soft_gradient_and_dropout(self):
+        rng = np.random.default_rng(8)
+        x = rng.normal(size=(4, 9))
+        enc = vocab.Encoder(x, np.arange(4), 12)
+        enc.weights = [w.astype(float) for w in enc.weights]
+        prob, cache = enc.forward(x)
+        np.testing.assert_allclose(enc.forward(x * vocab.REFLECT)[0], prob[:, vocab.FLIP])
+        dp = rng.normal(size=prob.shape)
+        for w, grad in zip(enc.weights, enc.derivative(dp, prob, cache)):
+            i = np.unravel_index(abs(grad).argmax(), w.shape)
+            value = w[i]
+            w[i] = value + 1e-6
+            above = (enc.forward(x)[0] * dp).sum()
+            w[i] = value - 1e-6
+            below = (enc.forward(x)[0] * dp).sum()
+            w[i] = value
+            self.assertAlmostEqual((above - below) / 2e-6, grad[i], places=6)
+        enc.select(np.array([0, 5, 2, 7]))
+        signal = rng.normal(size=(4, 256))
+        table = train.initial_embeddings()
+        self.assertFalse(any(g.any() for g in enc.backward(signal, table, np.zeros(4))))
 
     def test_mirroring_swaps_steering(self):
         rng = np.random.default_rng(7)

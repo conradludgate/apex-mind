@@ -328,3 +328,29 @@ For additional offline comparisons, add `--seed 43`, `--seed 44` or
 `--seed 45` to either training command. These write separate models under
 `local/a01/<model>/seed-<number>.json`. The live commands use the default
 seed 42 model. See the [paired results](docs/design.md#learned-manoeuvre-embeddings).
+
+### Discover a manoeuvre vocabulary
+
+Reuse the same `--dataset --intent` samples and release build. The encoder
+learns from replay motion without reading the named manoeuvres. Try a
+600 ms message three seconds into A03 or omit the request for silence.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+for seed in 42 43 44 45; do
+    python3 crates/trackmania/vocabulary.py --seed "$seed"
+done
+for goal in neutral token-1 token-2 token-3 token-4 token-5; do
+    target/release/examples/a01 --evaluate a03 8 73 --vocabulary --request 3000 "$goal"
+done
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    target/release/examples/a01 --evaluate "$map" 4 2026 --vocabulary
+done
+```
+
+Rust loads the seed 42 policy from `local/a01/vocabulary.json`. Under
+`local/a01/vocabulary/`, inspect `validation.csv` for motion and key use
+per replay window, and `responses.csv` for predictions when changing only
+the message. The directory also contains `train.csv`, the offline encoder
+weights in `encoder.npz` and subdirectories for other seeds. Token numbers
+are specific to each checkpoint. See the [vocabulary results](docs/design.md#discovered-manoeuvre-vocabulary).

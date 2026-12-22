@@ -61,6 +61,10 @@ def forward(params, x, ids=None):
 
 
 def gradients(params, x, y, ids=None):
+    return backward(params, x, y, ids)[0]
+
+
+def backward(params, x, y, ids=None):
     joined, hidden, logits = forward(params, x, ids)
     # Independent binary cross entropy for each held key.
     error = (1 / (1 + np.exp(-logits)) - y) / len(y)
@@ -76,7 +80,7 @@ def gradients(params, x, y, ids=None):
             np.add.at(table, ids, df[:, -256:])
             table[0] = 0  # Silence stays exactly zero, including dropped requests.
         grads.append(table)
-    return grads
+    return grads, df[:, -256:]
 
 
 def balanced_order(counts, rng):
@@ -93,13 +97,14 @@ def balanced_order(counts, rng):
     return rng.permutation(np.concatenate([frames, frames + offset]))
 
 
-def train(images, y, rng, epochs, counts=None, ids=None, learned=False):
+def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None):
     params = initialize(rng)
     if learned:
         params.append(initial_embeddings())
+    weights = params if encoder is None else params + encoder.weights
     # Adam moments per weight.
-    first = [np.zeros_like(p) for p in params]
-    second = [np.zeros_like(p) for p in params]
+    first = [np.zeros_like(p) for p in weights]
+    second = [np.zeros_like(p) for p in weights]
     if counts is not None and sum(counts) * 2 != len(images):
         raise ValueError("unexpected mirrored training size")
     dropout = np.random.default_rng(77)
@@ -110,10 +115,13 @@ def train(images, y, rng, epochs, counts=None, ids=None, learned=False):
             step += 1
             batch = order[start:start + 128]
             goals = None
-            if ids is not None:
-                goals = np.where(dropout.random(len(batch)) < 0.4, 0, ids[batch])
-            grads = gradients(params, patches(images[batch]), y[batch], goals)
-            for p, m, v, g in zip(params, first, second, grads):
+            if ids is not None or encoder is not None:
+                raw = ids[batch] if encoder is None else encoder.select(batch)
+                goals = np.where(dropout.random(len(batch)) < 0.4, 0, raw)
+            grads, signal = backward(params, patches(images[batch]), y[batch], goals)
+            if encoder is not None:
+                grads.extend(encoder.backward(signal, params[6], goals))
+            for p, m, v, g in zip(weights, first, second, grads, strict=True):
                 m[:] = 0.9 * m + 0.1 * g
                 v[:] = 0.999 * v + 0.001 * g * g
                 p -= 0.001 * (m / (1 - 0.9**step)) / (np.sqrt(v / (1 - 0.999**step)) + 1e-8)
@@ -199,13 +207,16 @@ def goals_for(paths, keys, writer, split):
     return ids
 
 
-def save(path, params, images, steering_gain, conditioned=False):
+def save(path, params, images, steering_gain, conditioned=False, tokens=False):
     # Embed one training pair and its raw logits for the Rust loader.
     data = dict(weights=[p.ravel().tolist() for p in params[:6]],
                 check=(images[125:131:5, 0] * 64).astype(int).ravel().tolist(),
                 logits=forward(params, patches(images[130:131]))[2][0].tolist())
     if len(params) == 7:
-        data["embeddings"] = dict(zip(moves.NAMES, params[6].tolist()))
+        if tokens:
+            data["tokens"] = params[6].tolist()
+        else:
+            data["embeddings"] = dict(zip(moves.NAMES, params[6].tolist()))
     if conditioned:
         data["drift_check"] = forward(params, patches(images[130:131]), np.array([4]))[2][0].tolist()
     if steering_gain != 1:

@@ -680,3 +680,80 @@ produced zero braking in the same delivery interval. The different policies
 can already have different approaches before the request. Finishing after
 a request does not establish that a controlled drift occurred. Test more
 bends and training seeds before choosing a default representation.
+
+### Discovered manoeuvre vocabulary
+
+Can the keyboard imitation loss teach a demonstration encoder which
+distinctions are useful to System One? Give it one of five discrete messages
+per non-overlapping 600 ms window. That allows at most log₂(5) ≈ 2.32 bits
+per full window, or 3.87 bits/s. Restart at each lap, encode a final partial
+window of at least 300 ms and leave shorter tails silent.
+
+The offline encoder sees motion at key delivery, starting 100 ms after
+observation. Divide each window into thirds. In each third, measure heading
+change, mean signed angle between travel and heading, and planar speed
+change. Divide by 6°, 5° and 3 m/s respectively and clip to ±4. The encoder
+receives no keys, map identity or named labels. A 9 → 32 → 5 network with
+tanh hidden units averages its logits with the reflected prediction after
+swapping slots 2 ↔ 3 and 4 ↔ 5. This imposes one symmetric slot and two
+paired slots. Which motion each slot represents is learned.
+
+Only the winning ID reaches the embedding lookup. The backward pass uses
+a straight-through softmax gradient to train the encoder jointly with the
+five 256-value embeddings and CNN. Keep the same 40% training dropout to
+a fixed zero vector, mirrored batches, map balancing, six epochs and delay
+as the named embedding experiment. The encoder sees future motion, so its
+messages measure how useful guidance can be. The live driver has no access
+to this encoder. System Two has yet to learn when to issue a message.
+
+#### What the messages do
+
+These are means across 679 held-out windows for seed 42. Positive heading
+change means right. Interpretations come from the observed motion and keys.
+
+| Token | Windows | Heading change | Speed change | Typical behaviour |
+| --- | ---: | ---: | ---: | --- |
+| 1 | 28 | −5.1° | −12.8 m/s | Rapid speed loss, throttle held only 55% of the time |
+| 2 | 213 | +3.7° | +4.5 m/s | Accelerating, mostly straight with a right bias |
+| 3 | 262 | −6.0° | +3.4 m/s | Accelerating, mostly straight with a left bias |
+| 4 | 85 | +23.4° | −1.6 m/s | Strong right turn, right held 72% of the time |
+| 5 | 91 | −25.2° | −1.9 m/s | Strong left turn, left held 68% of the time |
+
+Holding all 20,314 validation observations fixed and forcing each ID
+separately changes mean predicted right-key probability from 16.9% for
+token 2 to 50.5% for 4. Left rises from 19.2% for 3 to 54.5% for 5.
+Token 1 reduces predicted throttle from 94.8% under silence to 81.0%.
+Swapping the paired IDs on the encoded demonstrations drops exact key
+agreement on steering frames from 42.4% to 4.7%. Silence scores 14.9%.
+
+Seed 45 found a similar grouping. Seeds 43 and 44 used slot 1 for straight
+acceleration and split turning and higher-slip motion across the pairs.
+Speed loss can include impacts and large slip can include spins. There is
+no clear dedicated drift command. Keep any planner or interpreter paired
+with the checkpoint whose messages it learned.
+
+#### Matched comparison
+
+Average over seeds 42–45 using the same 70 training and 20 validation laps
+on ten maps. Exact requires matching all four keys. Steering restricts that
+metric to frames with demonstrated steering. BCE sums binary cross entropy
+over keys and averages over frames. Each guided score uses its own replay
+labelling method.
+
+| Vocabulary / vectors | Guided exact | Guided steering | Guided BCE ↓ | Silent exact | Silent steering |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Named / fixed | 69.67% | 43.27% | 1.023 | 65.17% | 18.37% |
+| Named / learned | 69.53% | 43.98% | 1.030 | 64.98% | 18.33% |
+| Discovered / learned | 69.94% | 43.91% | 0.942 | 64.89% | 17.41% |
+
+Guided BCE improved against both baselines on every seed. Exact steering
+agreement was close and silent steering was weaker on average.
+
+With seed 42, silence and the same five starts per map, the new policy
+finished 7/65 runs (four A03 and three A10). Both named policies finished
+6/65. On unseen A13–A15 the three scores were 0/15 discovered, 0/15 named
+with learned vectors and 1/15 named with fixed vectors. On A03 with start
+seed 73, a 600 ms pulse at 3 s gave 5, 7, 4, 6 and 4 finishes out of nine
+for tokens 1–5 respectively. Silence gave 7/9. These trials show no clear
+driving advantage. A next test would freeze the vocabulary and teach a
+planner to predict messages from past observations and practice alone.
