@@ -6,7 +6,19 @@ build=$(mktemp -d "$root/../../../target/tmnf-smoke.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 export TMPDIR="$build"
 
-# Build only the source-only CPU library. No game assets or captures required.
+name=gravity
+assets="$root/../../../local/a01"
+if [ "${1:-}" = --a01 ]; then
+    shift
+    name=a01
+    for file in game-mask.bin A01.tmnftrack A01.tmnfroute A01.tmnfvehicle \
+        ghost-0.txt ghost-1.txt ghost-2.txt ghost-3.txt; do
+        if [ ! -s "$assets/$file" ]; then
+            echo "Missing local/a01/$file. See README.md for A01 preparation." >&2
+            exit 1
+        fi
+    done
+fi
 revision=eb6be045970e1f490aa02b92b2b39c560782503a
 archive=${1:-"$build/source.tar.gz"}
 if [ "$#" -eq 0 ]; then
@@ -16,9 +28,17 @@ digest=c047a87aec80d1481e717f2384db597b561a7d0181c717dfd15c2856505dc9ce
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 tar -xzf "$archive" -C "$build"
 src="$build/TMNF-C-$revision"
-cmake -S "$src" -B "$build/native" -DCMAKE_BUILD_TYPE=Release -DTMNF_CUDA=OFF
+set -- -DCMAKE_BUILD_TYPE=Release -DTMNF_CUDA=OFF
+if [ "$name" = a01 ]; then
+    set -- "$@" -DTMNF_GAME_MASK="$assets/game-mask.bin"
+fi
+cmake -S "$src" -B "$build/native" "$@"
 cmake --build "$build/native" --target tmnf_physics --parallel 4
-cc -std=c11 -Wall -Wextra -ffp-contract=off -I"$src/src" -c "$root/gravity.c" -o "$build/gravity.o"
-rustc --edition 2024 --test "$root/gravity.rs" -o "$build/gravity" \
-    -C link-arg="$build/gravity.o" -C link-arg="$build/native/libtmnf_physics.a" -C link-arg=-lm
-"$build/gravity"
+cc -std=c11 -Wall -Wextra -ffp-contract=off -I"$src/src" -c "$root/$name.c" -o "$build/test.o"
+rustc --edition 2024 --test "$root/$name.rs" -o "$build/test" \
+    -C link-arg="$build/test.o" -C link-arg="$build/native/libtmnf_physics.a" -C link-arg=-lm
+cd "$root/../../.."
+"$build/test" --nocapture
+if [ "$name" = a01 ]; then
+    cp "$build/test" "$assets/a01-test"
+fi

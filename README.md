@@ -16,8 +16,8 @@ within its reaction budget while the planner works out a different line.
 
 ## Project status
 
-The workspace contains two library scaffolds, a native smoke test and an [initial design](docs/design.md).
-There is no playable agent or game connection yet.
+The workspace contains two library scaffolds, native smoke tests and an [initial design](docs/design.md).
+The Rust harness can drive A01 headlessly from recorded controls. The AI player is still at the design stage.
 
 | Crate | Intended responsibility |
 | --- | --- |
@@ -49,3 +49,22 @@ free fall from rest at each 10 ms interval through 100 ms and checks repeated
 runs for identical final velocity. This exercises the native physics step
 without game assets. Vehicle handling and track accuracy still require
 [separate validation](docs/design.md#trackmania-nations-forever).
+
+## Headless A01-Race replay
+
+The optional x86-64 Linux test runs all four ghosts from the Nations campaign
+replay through TMNF-C. Rust turns button changes into 10 ms inputs and compares
+both checkpoint splits and the finish time with the recording. Each ghost runs
+twice in fresh worlds. A separate idle run checks for spurious checkpoint hits.
+No game process, display, GPU or network is needed to run the built test.
+
+From the repository root with [local fixtures](crates/trackmania/smoke/A01.md)
+prepared, build and run the test once. An optional second argument supplies
+the same source tarball as the gravity test.
+
+```sh
+./crates/trackmania/smoke/run.sh --a01
+```
+
+Repeat offline with `./local/a01/a01-test --nocapture`. The binary contains
+game-derived data. Keep it and all fixtures in the ignored `local/` directory.
