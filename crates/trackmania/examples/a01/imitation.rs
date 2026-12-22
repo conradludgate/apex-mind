@@ -347,8 +347,8 @@ impl Cnn {
         influence: Influence,
     ) -> RenderResult<Self> {
         let folder;
-        let (dir, name, period) = if name == "continuous" {
-            folder = dir.join("continuous/current").canonicalize()?;
+        let (dir, name, period) = if matches!(name, "continuous" | "rewarded" | "finish-only") {
+            folder = dir.join(name).join("current").canonicalize()?;
             (folder.as_path(), "predictive", 20)
         } else if let Some(hz) = frequency(name) {
             folder = dir.join(name);
@@ -561,10 +561,10 @@ pub struct Mentor {
 }
 
 impl Mentor {
-    pub fn load(dir: &Path, gain: f32) -> RenderResult<Self> {
+    pub fn load(dir: &Path, variant: &str, gain: f32) -> RenderResult<Self> {
         Ok(Self {
             forecast: forecast::Forecast::load(
-                &dir.join("continuous/current").canonicalize()?,
+                &dir.join(variant).join("current").canonicalize()?,
                 0,
                 20,
             )?,

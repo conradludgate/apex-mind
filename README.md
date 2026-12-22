@@ -636,3 +636,33 @@ python3 crates/trackmania/continuous_report.py
 
 See [continual practice](docs/design.md#continual-practice) for the
 update rules, replay buffer and first results.
+
+### Compare sparse rewards with finish-only practice
+
+Use a saved continuous checkpoint. Pause the original trainer during
+the comparison. Each mode takes an independent copy on first use,
+then resumes its own state under `local/a01/`. The original checkpoint
+and the frequency sweep models stay unchanged.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+out=local/evaluation/reward
+mkdir -p "$out"
+for mode in finish-only rewarded; do
+    python3 crates/trackmania/continuous.py --"$mode" --episodes 20 > "$out/$mode.jsonl"
+    python3 crates/trackmania/continuous.py --"$mode" --episodes 12 --maps a01 a03 a12 >> "$out/$mode.jsonl"
+    python3 crates/trackmania/continuous.py --"$mode" --episodes 16 --maps a03 a12 >> "$out/$mode.jsonl"
+done
+for mode in continuous finish-only rewarded; do
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 2 197493 --"$mode" > "$out/$mode-$map.csv"
+    done
+done
+python3 crates/trackmania/continuous_report.py --rewards
+```
+
+The report checks the parent checkpoint, training schedules and evaluation
+starts. It requires the comparison to fit in the last 100 saved attempts.
+Use `python3 crates/trackmania/continuous.py --rewarded --forever` for
+ongoing [checkpoint-based practice](docs/design.md#sparse-praise-and-personal-improvement).

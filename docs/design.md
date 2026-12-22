@@ -1589,3 +1589,77 @@ in finishes is too small to establish improvement, and prediction on
 held-out demonstrations worsened. The gate for new student experience
 remains a bottleneck. A future experiment could compare whole-lap
 selection with successful sections ending at accepted checkpoints.
+
+### Sparse praise and personal improvement
+
+The transferable question is how to learn from a rare indication that
+something went well. A person might say “well done” when a child takes
+a first step. That tells the learner which behaviour mattered without
+specifying joint angles, balance corrections or a desired walking speed.
+
+The training-side interface in `feedback.py` accepts a timestamp and a
+positive value. An optional goal identifier lets the learner recognise
+repeat achievements. An optional lower-is-better cost lets it compare
+its performance with its own history. Anonymous praise works without
+either field. This module has no dependencies on Trackmania, keyboard
+controls, images or simulation. Human input and learning to recognise
+a praised behaviour from observations remain future work.
+
+**First adapter.** Trackmania supplies the official time of each accepted
+checkpoint and finish. Award 0.2 for a gate and 1 for finishing. Count
+each named goal once per attempt. Even with both gates and maximum
+bonuses, an incomplete run earns at most 0.5 on these maps. No credit
+comes from raw speed, throttle, staying alive or proximity to a ghost.
+An attempt without an achievement still teaches the road forecast.
+
+**Personal improvement.** Keep the fastest elapsed time to each named
+goal separately for solo and paired runs. First success establishes a
+baseline. A subsequent 5% improvement adds 12.5% of the base reward,
+and a 10% or larger improvement adds 25%. Slower successes retain the
+base reward. This is a designed incentive for getting faster. A future
+learner could discover what to practise by tracking improvement in
+skills it has learned to recognise, even after external praise stops.
+
+**What gets reinforced.** Put the award on actions delivered in the
+four seconds immediately before the event. Account for the 100 ms
+motor queue. Sum overlapping credit, skip uncredited training targets
+and preserve earlier screens for causal context. Train the solo teacher
+with weighted keyboard imitation. Sample student examples in proportion
+to their credit. Scale both update rates by the peak credit on that
+experience. Only solo System Two actions enter this replay buffer.
+Paired outcomes track their own records and supply visual training.
+Reserve four replay slots for partial successes separately from the
+four latest finishes and the three original laps. Forecast training
+still sees the entire attempt, including the part after a mistake.
+
+This experiment reinforces observed successes. It cannot tell which
+individual action caused them. The four-second window can include
+mistakes or miss useful preparation. The adapter provides the goal
+identities and elapsed time, so the experiment tests sparse supervision
+and self-comparison, leaving autonomous goal discovery open.
+
+#### Sparse reward comparison
+
+Start two independent practice sessions from continuous step 68.
+Match maps, start seeds and exploration gains. Run 20 attempts on the
+default rotation, then 12 on A01, A03 and A12. At this point neither
+solo teacher had finished. Checkpoint praise supplied five new teacher
+sections. On the standard spawn and two random starts per map (90741),
+the original driver finished 1/39, finish-only 3/39 and rewarded 2/39.
+
+No solo personal best bonus had fired, so continue for 16 attempts on
+A03 and A12. In total each version had 24 solo and 24 paired attempts.
+Neither teacher finished. The rewarded teacher supplied 12 partial
+successes. Its A12 gate time improved from 9.46 to 8.90 and then
+8.87 seconds, triggering two bonuses. Random starting speeds and offsets
+can contribute to these records. The records alone cannot establish
+that the teacher learned to drive faster.
+
+The final comparison used the standard spawn and two new random starts
+per map (197493). Both trained drivers finished 2/39 and passed six
+intermediate gates. They shared one finish and each had one unique
+finish, all on A03. The original driver finished 1/39. Held-out road
+error was 0.253 with praise, 0.249 with finish-only practice and
+0.247 at the start. The rewarded teacher's keyboard weights changed
+while the control's stayed fixed. Partial credit supplied new training
+examples without a demonstrable driving advantage on this small run.

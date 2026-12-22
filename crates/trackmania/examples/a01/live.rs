@@ -83,6 +83,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "direct"
                 | "student"
                 | "continuous"
+                | "rewarded"
+                | "finish-only"
                 | "predictive"
                 | "plan-only"
                 | "adaptive"
@@ -136,7 +138,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -276,12 +278,19 @@ pub use practice::practice;
 // intention-time key/mask pairs, including the planner warm-up.
 pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     use super::imitation::{Cnn, Mentor};
-    let [map, seed, mode] = args else {
-        return Err("usage: a01 --experience MAP SEED paired|TEACHER_GAIN".into());
+    let [map, seed, mode, options @ ..] = args else {
+        return Err(
+            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only]".into(),
+        );
     };
     if !matches!(campaign(map), Some((_, true))) {
         return Err("experience requires a training map".into());
     }
+    let variant = match options {
+        [] => "continuous",
+        [name] if matches!(name.as_str(), "rewarded" | "finish-only") => name,
+        _ => return Err("invalid practice variant".into()),
+    };
     let (x, v) = start(&mut seed.parse()?);
     enum Player {
         Paired(Box<Cnn>),
@@ -290,7 +299,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     let mut player = if mode == "paired" {
         Player::Paired(Box::new(Cnn::load(
             dir,
-            "continuous",
+            variant,
             None,
             Influence::Embedding(100),
         )?))
@@ -299,7 +308,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
         if !(0.5..=2.5).contains(&gain) {
             return Err("invalid teacher gain".into());
         }
-        Player::Teacher(Box::new(Mentor::load(dir, gain)?))
+        Player::Teacher(Box::new(Mentor::load(dir, variant, gain)?))
     };
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = renderer(&vertices, true)?;
@@ -338,7 +347,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };

@@ -12,6 +12,7 @@ import tempfile
 import numpy as np
 
 import direct
+import feedback
 import frequency
 import internalise
 import practice
@@ -62,10 +63,12 @@ def bootstrap(root, base, successes):
         publish(folder, dict(step=0, successes=0, history=[]))
 
 
-def collect(track, seed, gain):
+def collect(track, seed, gain, variant=None):
     mode = str(gain) if gain is not None else "paired"
-    result = subprocess.run([practice.BINARY, "--experience", track, str(seed), mode],
-                            stdout=subprocess.PIPE, check=True)
+    args = [practice.BINARY, "--experience", track, str(seed), mode]
+    if variant:
+        args.append(variant)
+    result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
     splits = struct.unpack_from("<III", result.stdout)
     samples = np.frombuffer(result.stdout, np.uint8, offset=12).reshape(-1, 801)
     if len(samples) != ((splits[2] or 60000) + 19) // 20:
@@ -73,11 +76,11 @@ def collect(track, seed, gain):
     return splits, samples
 
 
-def accepted(samples, finish, teacher):
-    if not teacher or not finish:
+def accepted(samples, end_ms, teacher):
+    # Ignore startup and intentions still in flight at the last rewarded event.
+    if not teacher or end_ms <= 700:
         return None
-    # Ignore startup and keys still waiting in the motor queue at the finish.
-    return samples[600 // PERIOD:(finish - 100 + PERIOD - 1) // PERIOD]
+    return samples[600 // PERIOD:(end_ms - 100 + PERIOD - 1) // PERIOD]
 
 
 def update_head(params, head, samples):
@@ -92,23 +95,32 @@ def update_head(params, head, samples):
     return float(np.sqrt(np.mean(error**2)))
 
 
-def rehearse(student, teacher, head, path, rng):
+def rehearse(student, teacher, head, path, rng, credit=None):
     images, keys = train.lap(path)
+    probabilities = None if credit is None else credit / credit.sum()
+    scale = 1. if credit is None else float(credit.max())
     if rng.random() < .5:
         images = images[..., ::-1]
         keys = keys[:, [0, 1, 3, 2]]
-    vectors = prediction.signals(teacher, head, images, PERIOD)
+    # A brief rewarded sequence may end before the first plan is due.
+    vectors = (prediction.signals(teacher, head, images, PERIOD) if len(images) > 600 // PERIOD
+               else np.zeros((len(images), 256), np.float32))
     for _ in range(4):
-        batch = rng.integers(len(keys), size=128)
+        batch = (rng.integers(len(keys), size=128) if probabilities is None else
+                 rng.choice(len(keys), size=128, p=probabilities))
         goals = vectors[batch]
         goals[rng.random(len(batch)) < .4, 4:] = 0
         grads, _ = train.backward(student, train.patches(images[batch]), keys[batch], vectors=goals)
         for p, grad in zip(student, grads, strict=True):
-            p -= .001 * grad
+            p -= .001 * scale * grad
     return images
 
 
 def save(folder, teacher, student, head, images):
+    # The Rust loader validates a pair 100 ms apart at indices 125 and 130.
+    # For short experiences, pad only the self-test fixture after training.
+    if len(images) < 131:
+        images = np.pad(images, ((131 - len(images), 0), (0, 0), (0, 0), (0, 0)), mode="edge")
     check = frequency.snapshots(images, np.arange(5) * PERIOD).reshape(5, 2400)
     data = dict(weights=[w.ravel().tolist() for w in teacher],
                 check=(check.ravel()*64).astype(int).tolist(),
@@ -122,7 +134,22 @@ def save(folder, teacher, student, head, images):
     (folder / "forecast.json").write_text(json.dumps(forecast, allow_nan=False))
 
 
-def step(root, tracks):
+def milestones(track, splits):
+    # The map adapter alone knows how to turn official splits into feedback.
+    gates, finish = splits[:2], splits[2]
+    for i, time in enumerate(gates, 1):
+        if time:
+            yield feedback.Praise(time, .2, f"{track}/gate-{i}", time)
+    if finish:
+        yield feedback.Praise(finish, 1., f"{track}/finish", finish)
+
+
+def credit_for(awards, count):
+    return np.array(feedback.credit(awards, count, period_ms=PERIOD, delay_ms=100,
+                                    window_ms=4000), np.float32)
+
+
+def step(root, tracks, variant=None):
     previous = (root / "current").resolve(strict=True)
     state = json.loads((previous / "state.json").read_text())
     index = state["step"]
@@ -130,12 +157,18 @@ def step(root, tracks):
     track = tracks[(index // 2) % len(tracks)]
     seed = int(rng.integers(1, 2**63, dtype=np.uint64))
     gain = float(rng.uniform(.6, 2.4)) if index % 2 == 0 else None
-    splits, samples = collect(track, seed, gain)
-    lap = accepted(samples, splits[2], gain is not None)
+    splits, samples = collect(track, seed, gain, variant)
+    awards = []
+    if variant == "rewarded":
+        # Separate records prevent a paired policy from setting the teacher's target.
+        actor = "paired" if gain is None else "teacher"
+        awards = feedback.score(milestones(track, splits), state.setdefault(actor + "_best", {}))
+    end = max((a["at_ms"] for a in awards), default=splits[2])
+    lap = accepted(samples, end, gain is not None)
     with staging(root) as folder:
-        error, replay = learn(folder, previous, state, lap, samples, rng)
+        error, replay = learn(folder, previous, state, lap, samples, rng, awards, bool(splits[2]))
         record = dict(step=index+1, track=track, seed=seed, gain=gain, splits=splits,
-                      forecast_rmse=error, replay=replay, successes=state["successes"])
+                      forecast_rmse=error, replay=replay, successes=state["successes"], awards=awards)
         state["step"] += 1
         state["history"] = (state["history"] + [record])[-100:]
         expired = state.get("previous")
@@ -149,7 +182,7 @@ def step(root, tracks):
             shutil.rmtree(old)
 
 
-def learn(folder, previous, state, lap, samples, rng):
+def learn(folder, previous, state, lap, samples, rng, awards, finished):
     for old in previous.glob("*.samples"):
         (folder / old.name).hardlink_to(old)
     teacher = prediction.load_teacher(previous / "direct.json")
@@ -158,24 +191,57 @@ def learn(folder, previous, state, lap, samples, rng):
     weights = json.loads((previous / "predictive.json").read_text())["weights"]
     student = [np.array(w, np.float32).reshape(p.shape) for w, p in
                zip(weights, train.initialize(np.random.default_rng(42)), strict=True)]
+    archive = state.setdefault("replay_awards", {})
     if lap is not None:
-        path = folder / f"teacher-{state['successes'] % 4}.samples"
+        if finished:
+            path = folder / f"teacher-{state['successes'] % 4}.samples"
+            state["successes"] += 1
+        else:
+            count = state.get("sections", 0)
+            path = folder / f"section-{count % 4}.samples"
+            state["sections"] = count + 1
+        archive[path.name] = awards
         path.unlink(missing_ok=True)
         lap.tofile(path)
-        state["successes"] += 1
         # Keep the full time origin for the teacher's overlapping 600 ms targets.
         raw = folder / "full.bin"
-        samples[:-5].tofile(raw)
-        direct.fit(list(frequency.blocks([raw], PERIOD)), teacher,
-                   epochs=1, rate=.00001, age_scale=PERIOD / 600)
+        prefix = samples[:len(lap) + 600 // PERIOD]
+        prefix.tofile(raw)
+        credit = credit_for(awards, len(prefix)) if awards else None
+        scale = 1. if credit is None else float(credit.max())
+        direct.fit(list(frequency.blocks([raw], PERIOD, credit)), teacher,
+                   epochs=1, rate=.00001 * scale, age_scale=PERIOD / 600)
         raw.unlink()
     else:
         pool = sorted(folder.glob("*.samples"))
         path = pool[rng.integers(len(pool))]
     error = update_head(teacher, head, samples)
-    images = rehearse(student, teacher, head, path, rng)
+    replay = archive.get(path.name)
+    credit = None
+    if replay:
+        warmup = 600 // PERIOD
+        credit = credit_for(replay, path.stat().st_size // 801 + warmup)[warmup:]
+    images = rehearse(student, teacher, head, path, rng, credit)
     save(folder, teacher, student, head, images)
     return error, path.name
+
+
+def fork_practice(source, root):
+    """Initialise a comparison without updating the original checkpoint."""
+    if not (source / "current").is_symlink():
+        raise ValueError("run continuous practice once before starting a reward comparison")
+    with (source / "writer.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        previous = (source / "current").resolve(strict=True)
+        state = json.loads((previous / "state.json").read_text())
+        state.pop("previous", None)
+        state["parent"] = previous.name
+        state["start_step"] = state["step"]
+        with staging(root) as folder:
+            for file in previous.iterdir():
+                if file.name != "state.json":
+                    shutil.copyfile(file, folder / file.name)
+            publish(folder, state)
 
 
 def main():
@@ -184,19 +250,25 @@ def main():
     count.add_argument("--episodes", type=int)
     count.add_argument("--forever", action="store_true")
     parser.add_argument("--maps", nargs="+", choices=maps(), default=maps())
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rewarded", dest="variant", action="store_const", const="rewarded")
+    mode.add_argument("--finish-only", dest="variant", action="store_const", const="finish-only")
     args = parser.parse_args()
+    root = train.ROOT / args.variant if args.variant else ROOT
     if args.episodes is not None and args.episodes <= 0:
         parser.error("expected a positive episode count")
-    ROOT.mkdir(exist_ok=True)
-    with (ROOT / "writer.lock").open("a") as lock:
+    root.mkdir(exist_ok=True)
+    with (root / "writer.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not (ROOT / "current").is_symlink():
+        if args.variant and not (root / "current").is_symlink():
+            fork_practice(ROOT, root)
+        if not (root / "current").is_symlink():
             paths = internalise.successes(train.ROOT / "internalise/48155",
                                          train.ROOT.parent / "evaluation/intuition/practice")
             bootstrap(ROOT, train.ROOT / "frequency-50", paths)
         completed = 0
         while args.forever or completed < args.episodes:
-            step(ROOT, args.maps)
+            step(root, args.maps, args.variant)
             completed += 1
 
 

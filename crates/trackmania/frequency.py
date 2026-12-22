@@ -22,28 +22,32 @@ def snapshots(images, times):
     return images[np.maximum(indices, 0), 0]
 
 
-def windows(keys, times):
+def windows(keys, times, credit=None):
     # The first intention consuming an off-grid publication is rounded up.
     first = (times + DELAY + 19) // 20
     index = first[:, None] + np.arange(30)
     valid = index < len(keys)
     y = np.zeros((len(times), 16, 2, 4), np.float32)
     counts = np.zeros_like(y)
-    y[:, :15] = (keys[index.clip(max=len(keys)-1)] * valid[..., None]).reshape(-1, 15, 2, 4)
-    counts[:, :15] = valid.reshape(-1, 15, 2, 1)
+    safe = index.clip(max=len(keys)-1)
+    mass = valid if credit is None else valid * credit[safe]
+    y[:, :15] = (keys[safe] * mass[..., None]).reshape(-1, 15, 2, 4)
+    counts[:, :15] = mass.reshape(-1, 15, 2, 1)
     weights = counts.sum(2)
-    return (y.sum(2) / np.maximum(weights, 1)).reshape(-1, 64), weights.reshape(-1, 64)
+    return (y.sum(2) / np.where(weights > 0, weights, 1)).reshape(-1, 64), weights.reshape(-1, 64)
 
 
-def blocks(paths, period):
+def blocks(paths, period, credit=None):
     size = BLOCK // period
     for path in paths:
         images, keys = train.lap(path)
         times = launches(len(images), period)
         screens = snapshots(images, times)
         for view, actions in [(screens, keys), (screens[..., ::-1], keys[:, [0, 1, 3, 2]])]:
-            y, weights = windows(actions, times)
+            y, weights = windows(actions, times, credit)
             for i in range(0, len(times), size):
+                if not weights[i:i+size].any():
+                    continue
                 yield view[i:i+size].reshape(-1, 2400), y[i:i+size], weights[i:i+size]
 
 

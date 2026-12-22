@@ -9,7 +9,9 @@ import numpy as np
 
 import train
 import direct
+import feedback
 import continuous
+import continuous_report
 import frequency
 import frequency_report
 import internalise
@@ -26,6 +28,89 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_anonymous_praise_credits_only_recent_delivered_actions(self):
+        best = {}
+        awards = feedback.score([feedback.Praise(190, 1.)], best)
+        self.assertEqual(best, {})
+        self.assertEqual(feedback.credit(awards, 8, period_ms=20, delay_ms=100, window_ms=60),
+                         [0, 0, 1, 1, 1, 0, 0, 0])
+        self.assertEqual(feedback.credit(awards, 4, period_ms=20, delay_ms=200, window_ms=60),
+                         [0, 0, 0, 0])
+
+    def test_improvement_is_per_goal_bounded_and_requires_success(self):
+        best = {}
+        def walk(cost):
+            return feedback.Praise(1000, 1., "walk", cost)
+        first = feedback.score([walk(100), walk(80)], best)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["bonus"], 0)
+        self.assertEqual(feedback.score([], best), [])
+        self.assertAlmostEqual(feedback.score([walk(95)], best)[0]["bonus"], .125)
+        self.assertEqual(feedback.score([walk(110)], best)[0]["bonus"], 0)
+        self.assertEqual(best, {"walk": 95})
+        self.assertEqual(feedback.score([walk(1)], best)[0]["bonus"], .25)
+        with self.assertRaises(ValueError):
+            feedback.score([walk(float("nan"))], best)
+
+    def test_gate_rewards_and_finish_have_bounded_delayed_credit(self):
+        awards = feedback.score(continuous.milestones("a01", [5000, 9500, 15000]), {})
+        self.assertEqual([a["praise"] for a in awards], [.2, .2, 1.])
+        credit = continuous.credit_for(awards, 800)
+        self.assertEqual(np.count_nonzero(credit), 600)
+        self.assertEqual(credit[44], 0)
+        self.assertAlmostEqual(credit[45], .2)
+        self.assertEqual(credit[245], 0)
+        self.assertEqual(credit[744], 1)
+        self.assertEqual(credit[745], 0)
+        keys = np.zeros((800, 4), np.float32)
+        keys[45, 0] = 1
+        labels, count = frequency.windows(keys, np.array([280, 9000]), credit)
+        self.assertEqual(labels[0, 0], 1.)
+        self.assertAlmostEqual(count[0, 0], .2)
+        self.assertFalse(count[1].any())
+
+    def test_audit_detects_changed_rewards(self):
+        record = dict(track="a03", gain=1., splits=[5000, 0, 0], replay="section-0.samples",
+                      awards=[dict(goal="a03/gate-1", at_ms=5000, praise=.2, bonus=0.)])
+        state = dict(sections=1, teacher_best={"a03/gate-1": 5000})
+        continuous_report.verify_awards([record], state)
+        record["awards"][0]["bonus"] = 1.
+        with self.assertRaises(ValueError):
+            continuous_report.verify_awards([record], state)
+
+    def test_gate_on_timeout_trains_only_from_the_teacher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base"
+            base.mkdir()
+            rng = np.random.default_rng(42)
+            data = rng.integers(0, 65, (301, 801), dtype=np.uint8)
+            data[:, 0] = 1
+            data.tofile(base / "seed.samples")
+            images, _ = train.lap(base / "seed.samples")
+            continuous.save(base, transformer.initialize(42), train.initialize(rng),
+                            np.zeros((211, 150), np.float32), images)
+            continuous.bootstrap(root, base, [base / "seed.samples"])
+            child = root / "experiment"
+            child.mkdir()
+            continuous.fork_practice(root, child)
+            with patch.object(continuous, "collect", return_value=((5000, 0, 0), data)), \
+                    patch("builtins.print"):
+                continuous.step(child, ["a03"], "rewarded")
+                first = (child / "current").resolve()
+                continuous.step(child, ["a03"], "rewarded")
+            state = json.loads((child / "current/state.json").read_text())
+            self.assertEqual((state["successes"], state["sections"]), (0, 1))
+            self.assertEqual((child / "current/section-0.samples").read_bytes(),
+                             data[30:245].tobytes())
+            self.assertEqual(state["teacher_best"], {"a03/gate-1": 5000})
+            self.assertEqual(state["paired_best"], state["teacher_best"])
+            before, solo, paired = [prediction.load_teacher(d / "direct.json")
+                                    for d in [root / "current", first, child / "current"]]
+            self.assertFalse(np.array_equal(before[-1], solo[-1]))
+            np.testing.assert_array_equal(solo[-1], paired[-1])
+            self.assertFalse((root / "current/section-0.samples").exists())
+
     def test_only_delivered_solo_teacher_intentions_enter_replay(self):
         samples = np.arange(40)
         self.assertIsNone(continuous.accepted(samples, 0, True))
