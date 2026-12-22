@@ -84,6 +84,9 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "student"
                 | "continuous"
                 | "opening"
+                | "opening-solo"
+                | "distilled"
+                | "apprentice"
                 | "rewarded"
                 | "finish-only"
                 | "predictive"
@@ -150,7 +153,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -305,7 +308,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     use super::imitation::{Cnn, Mentor};
     let [map, seed, mode, options @ ..] = args else {
         return Err(
-            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only]".into(),
+            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only|opening|apprentice]".into(),
         );
     };
     if !matches!(campaign(map), Some((_, true))) {
@@ -314,6 +317,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     let variant = match options {
         [] => "continuous",
         [name] if matches!(name.as_str(), "rewarded" | "finish-only") => name,
+        [name] if mode == "paired" && matches!(name.as_str(), "opening" | "apprentice") => name,
         _ => return Err("invalid practice variant".into()),
     };
     let (x, v) = start(&mut seed.parse()?);
@@ -408,7 +412,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };

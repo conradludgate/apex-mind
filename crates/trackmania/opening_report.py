@@ -5,11 +5,11 @@ from pathlib import Path
 from openings import OUTPUT
 
 
-def read(mode, tracks, extra=False):
+def read(mode, tracks, extra=False, *, output=OUTPUT):
     rows = {}
     for track in tracks:
         prefix = "extra-" if extra else ""
-        with (OUTPUT / f"{prefix}{mode}-{track}.csv").open() as file:
+        with (output / f"{prefix}{mode}-{track}.csv").open() as file:
             trials = list(csv.DictReader(file))
         if len(trials) != (13 if extra else 5):
             raise ValueError(f"incomplete {mode} runs for {track}")

@@ -175,6 +175,10 @@ def step(root, tracks, variant=None):
         state["previous"] = previous.name
         publish(folder, state)
     print(json.dumps(record), flush=True)
+    retire(root, expired, previous, folder)
+
+
+def retire(root, expired, previous, folder):
     # Only retire the checkpoint explicitly superseded by this writer.
     if expired and expired.startswith("snapshot-") and Path(expired).name == expired:
         old = root / expired

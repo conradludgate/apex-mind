@@ -99,6 +99,13 @@ def balanced_order(counts, rng):
     return rng.permutation(np.concatenate([frames, frames + offset]))
 
 
+def adam(weights, first, second, grads, step, rate):
+    for p, m, v, g in zip(weights, first, second, grads, strict=True):
+        m[:] = 0.9 * m + 0.1 * g
+        v[:] = 0.999 * v + 0.001 * g * g
+        p -= rate * (m / (1 - 0.9**step)) / (np.sqrt(v / (1 - 0.999**step)) + 1e-8)
+
+
 def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None,
           vector_sampler=None, strategy_dropout=0.4):
     if vector_sampler is not None and (ids is None or learned or encoder is not None):
@@ -130,10 +137,7 @@ def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=
             grads, signal = backward(params, patches(images[batch]), y[batch], goals, vectors=vectors)
             if encoder is not None:
                 grads.extend(encoder.backward(signal, params[6], goals))
-            for p, m, v, g in zip(weights, first, second, grads, strict=True):
-                m[:] = 0.9 * m + 0.1 * g
-                v[:] = 0.999 * v + 0.001 * g * g
-                p -= 0.001 * (m / (1 - 0.9**step)) / (np.sqrt(v / (1 - 0.999**step)) + 1e-8)
+            adam(weights, first, second, grads, step, .001)
         yield epoch, params
 
 

@@ -1724,3 +1724,52 @@ from 7 to 10 finishes and A04 from zero to eight. The fastest A04 finish
 was 6.48 seconds. Neither controller finished on unseen A13–A15.
 The gains are specific to familiar tracks. The additional sample
 overrepresents those tracks, so keep it separate from the campaign.
+
+### Internalising opening-assisted finishes
+
+Freezing both networks during the opening tournament gives each candidate
+the same underlying driver. That comparison alone teaches the CNN nothing.
+The distillation experiment replays the winning strategies' successful
+practice seeds with the original pair, verifying every official split.
+This produced six A03 and four A04 finishes. The targets are the combined
+controller's intended keys, including the student's own pedal decisions.
+No evaluation attempts or human key labels enter this update.
+
+Start with the opening checkpoint's CNN. Store the latest 16 successful
+drives. Keep initial frames for the 100 ms visual difference. Supervise
+intentions from 600 ms onward whose 100 ms motor delay expired before
+the finish. At each attempt, perform 32 Adam steps at 0.0002 with fresh
+moments, sampling one stored lap uniformly per step and 64 frames with
+their mirrors. Train on four binary key losses with a zero strategy vector.
+Even after a failed attempt the student rehearses earlier successes.
+Publish the updated weights and replay buffer atomically. Additional live
+practice pairs this student with the same System Two and opening memory.
+
+**Solo transfer test.** Measure the student after the ten imports with
+both System Two paths disabled and the usual 100 ms reaction time.
+Compare identical starts within each map, allowing 60 seconds. Use
+standard spawn plus four random starts (836127) everywhere and 12 more
+random starts (976251) on A03, A04 and A13–A15, excluding duplicate spawns.
+
+| Maps | Starts | Checkpoint crossings before → after | Finishes before → after |
+| --- | ---: | ---: | ---: |
+| A03 | 17 | 15 → 17 | 5 → 5 |
+| A04 (no checkpoints) | 17 | — | 0 → 0 |
+| Eight other familiar maps | 40 | 7 → 9 | 0 → 0 |
+| A13 (unseen) | 17 | 0 → 5 | 0 → 0 |
+| A14 and A15 (unseen) | 34 | 0 → 0 | 0 → 0 |
+
+On A04 practice frames with steering, exact four-key agreement at a
+zero logit threshold rose from 1.7% to 44.8%. This measures fit to the
+training examples. Live driving accumulates steering taps and changes
+which frames appear next. The student still failed every solo A04 start.
+A13 shows some transfer to an intermediate objective on one unseen map.
+The experiment gives no evidence of an improvement in solo finish rate.
+
+**Paired regression check.** On the opening experiment's original 17
+starts per track (256197 and 586023), enabling the same System Two
+with the updated student reduced A03 finishes from 10 to 8 and A04
+from 8 to 7. The fastest successful A03 time improved from 40.95 to
+34.61 seconds. Keep the original pair available for reliability.
+A next experiment could mix solo and conditioned updates, checking both
+drivers on validation starts before replacing the pair.

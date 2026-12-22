@@ -699,3 +699,33 @@ experiment](docs/design.md#learning-an-opening-strategy).
 ```sh
 target/release/examples/a01 --drive --opening a04 --start 586023 3 --watch
 ```
+
+### Teach System One from opening-assisted finishes
+
+After the opening search, replay successful practice starts and evaluate
+the [solo CNN](docs/design.md#internalising-opening-assisted-finishes)
+before and after training. Both solo modes disable forecasts and recall.
+Keep the checkpoint fixed during evaluation.
+
+```sh
+cargo build --release --example a01
+python3 crates/trackmania/distill.py
+out=local/evaluation/transfer
+mkdir -p "$out"
+for mode in opening-solo distilled; do
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 4 836127 --"$mode" > "$out/$mode-$map.csv"
+    done
+    for map in a03 a04 a13 a14 a15; do
+        target/release/examples/a01 --evaluate "$map" 12 976251 --"$mode" > "$out/extra-$mode-$map.csv"
+    done
+done
+python3 crates/trackmania/transfer_report.py
+```
+
+For further paired practice run
+`python3 crates/trackmania/distill.py --episodes 20 --maps a03 a04`.
+This resumes from `local/a01/apprentice/current`, updates the CNN after
+each attempt and keeps System Two fixed. Use `--drive --apprentice a04`
+to enable System Two with the updated student. The original `--opening`
+and `--rewarded` snapshots remain independent.

@@ -350,20 +350,33 @@ impl Cnn {
     ) -> RenderResult<Self> {
         let folder;
         let mut opening = None;
-        let (dir, name, period) =
-            if matches!(name, "continuous" | "rewarded" | "finish-only" | "opening") {
-                let root = if name == "opening" { "openings" } else { name };
-                folder = dir.join(root).join("current").canonicalize()?;
-                if name == "opening" {
-                    opening = Some(opening::Opening::load(&folder.join("model.json"))?);
-                }
-                (folder.as_path(), "predictive", 20)
-            } else if let Some(hz) = frequency(name) {
-                folder = dir.join(name);
-                (folder.as_path(), "predictive", 1000 / hz)
-            } else {
-                (dir, name, 600)
+        let solo = matches!(name, "opening-solo" | "distilled");
+        let (dir, name, period) = if matches!(
+            name,
+            "continuous"
+                | "rewarded"
+                | "finish-only"
+                | "opening"
+                | "opening-solo"
+                | "distilled"
+                | "apprentice"
+        ) {
+            let root = match name {
+                "opening" | "opening-solo" => "openings",
+                "distilled" => "apprentice",
+                _ => name,
             };
+            folder = dir.join(root).join("current").canonicalize()?;
+            if matches!(name, "opening" | "apprentice") {
+                opening = Some(opening::Opening::load(&folder.join("model.json"))?);
+            }
+            (folder.as_path(), "predictive", 20)
+        } else if let Some(hz) = frequency(name) {
+            folder = dir.join(name);
+            (folder.as_path(), "predictive", 1000 / hz)
+        } else {
+            (dir, name, 600)
+        };
         let selective = name == "selective";
         let policy = if name == "adaptive" {
             Some(Policy::parse(&fs::read(dir.join("adaptive.json"))?)?)
@@ -440,7 +453,7 @@ impl Cnn {
         Ok(Self {
             opening,
             forecast: match name {
-                "predictive" => Some(forecast::Forecast::load(dir, 0, period)?),
+                "predictive" if !solo => Some(forecast::Forecast::load(dir, 0, period)?),
                 "plan-only" => Some(forecast::Forecast::load(dir, usize::MAX, period)?),
                 _ => None,
             },

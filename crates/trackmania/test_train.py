@@ -10,6 +10,7 @@ import numpy as np
 import train
 import direct
 import openings
+import distill
 import feedback
 import continuous
 import continuous_report
@@ -29,6 +30,36 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_distillation_replays_successes_and_resumes_after_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = np.random.default_rng(45)
+            samples = rng.integers(0, 65, (150, 801), dtype=np.uint8)
+            samples[:, 0] = 9
+            with continuous.staging(root) as folder:
+                train.save(folder / "predictive.json", train.initialize(rng),
+                           rng.random((150, 2, 20, 40), dtype=np.float32), 1.5)
+                continuous.publish(folder, dict(step=0, successes=0, history=[], pending=[{}]))
+            model = root / "current/predictive.json"
+            original = json.loads(model.read_text())["weights"]
+            with patch.object(continuous, "collect", return_value=((0, 0, 3000), samples)), \
+                    patch("builtins.print"):
+                with self.assertRaises(ValueError):
+                    distill.step(root, "a04", 42, [0, 0, 2980])
+                distill.step(root, "a04", 42, [0, 0, 3000])
+            first = json.loads(model.read_text())["weights"]
+            self.assertNotEqual(original[0], first[0])
+            # The last 256 dense inputs are the silent strategy channel.
+            self.assertEqual(original[2][-256*32:], first[2][-256*32:])
+            self.assertEqual((root / "current/lap-0.samples").read_bytes(), samples[:-5].tobytes())
+            with patch.object(continuous, "collect", return_value=((0, 0, 0), samples)), \
+                    patch("builtins.print"):
+                distill.step(root, "a04", 43)
+            self.assertNotEqual(first, json.loads(model.read_text())["weights"])
+            state = json.loads((root / "current/state.json").read_text())
+            self.assertNotIn("pending", state)
+            self.assertEqual((state["step"], state["successes"], state["imported"]), (2, 1, 1))
+
     def test_steering_prior_requires_three_laps_per_bin(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
