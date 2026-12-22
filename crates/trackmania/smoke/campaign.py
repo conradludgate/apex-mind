@@ -1,8 +1,9 @@
 """White campaign manifest and native challenge identities."""
 from pathlib import Path
 
-MAPS = {name.upper(): (kind, digest) for name, kind, _, _, digest in
-        (row.split() for row in Path(__file__).with_name("campaign.txt").read_text().splitlines())}
+ROWS = [row.split() for row in Path(__file__).with_name("campaign.txt").read_text().splitlines()]
+MAPS = {name.upper(): (kind, digest) for name, kind, _, _, digest in ROWS}
+CHECKPOINTS = {name: int(count) for name, _, count, _, _ in ROWS}
 
 
 def title(name):

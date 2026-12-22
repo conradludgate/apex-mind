@@ -4,7 +4,7 @@ from pathlib import Path
 import time
 from urllib.request import urlopen
 
-from campaign import MAPS, title
+from campaign import MAPS, title, CHECKPOINTS
 
 KEYS = {"Accelerate": 1, "Brake": 2, "SteerLeft": 4, "SteerRight": 8}
 LOCAL = Path(__file__).resolve().parents[3] / "local"
@@ -39,10 +39,17 @@ def campaign(name):
         export(ghost, output / f"ghost-{index}.txt")
 
 
-def exchange(name):
+def exchange(name, intent=False):
     output = LOCAL / name / "tmx"
     output.mkdir(parents=True, exist_ok=True)
-    for line in Path(__file__).with_name(f"{name}-tmx.txt").read_text().splitlines():
+    if intent:
+        rows = Path(__file__).with_name("intent-tmx.txt").read_text().splitlines()
+        lines = [row.split(" ", 1)[1] for row in rows if row.startswith(name + " ")]
+    else:
+        lines = Path(__file__).with_name(f"{name}-tmx.txt").read_text().splitlines()
+    if not lines:
+        raise ValueError(f"no Exchange manifest for {name}")
+    for line in lines:
         replay_id, finish = map(int, line.split())
         path = output / f"{replay_id}.Replay.Gbx"
         if not path.exists():
@@ -53,7 +60,7 @@ def exchange(name):
                 raise ValueError(f"unexpected download for {replay_id}")
             path.write_bytes(data)
         matches = [g for g in ghosts(path) if g.race_time == finish]
-        splits = 3 if name == "a01" else 2
+        splits = CHECKPOINTS[name] + 1
         if (len(matches) != 1 or len(matches[0].cp_times) != splits
                 or matches[0].cp_times[-1] != finish):
             raise ValueError(f"unexpected replay for {replay_id}")
@@ -62,10 +69,10 @@ def exchange(name):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", nargs="?", choices=[*MAPS, "tmx"], default="A01")
-    parser.add_argument("--map", choices=["a01", "a02", "a03"], default="a01")
+    parser.add_argument("source", nargs="?", choices=[*MAPS, "tmx", "intent"], default="A01")
+    parser.add_argument("--map", choices=[m.lower() for m in MAPS], default="a01")
     args = parser.parse_args()
-    if args.source == "tmx":
-        exchange(args.map)
+    if args.source in ("tmx", "intent"):
+        exchange(args.map, args.source == "intent")
     else:
         campaign(args.source)
