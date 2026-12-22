@@ -423,3 +423,49 @@ estimated gains and the predictions with attention history cleared.
 Each seed's `keys.csv` scores all three conditions on replay frames.
 Compare with the solo and MLP outputs in `local/evaluation/planner/`.
 See the [working memory experiment](docs/design.md#working-memory-and-learned-silence).
+
+### Sweep System Two's influence
+
+Use the seed 42 transformer and matching `vocab-64/train.csv` above.
+Retrain System One with the vocabulary and planner frozen. The optional
+`--binary` runs provide a matched replay control trained only with silence
+and full requests. The report uses all four driver seeds for replay
+scores and the seed 42 variable-strength driver for live results.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+for seed in 42 43 44 45; do
+    python3 crates/trackmania/influence.py --seed "$seed"
+    python3 crates/trackmania/influence.py --seed "$seed" --binary
+done
+cargo build --locked --release --example a01
+out=local/evaluation/influence
+mkdir -p "$out/live"
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for method in embedding logits; do
+        for pct in 0 10 25 50 75 100; do
+            if [ "$method" = logits ] && { [ "$pct" = 0 ] || [ "$pct" = 100 ]; }; then
+                continue
+            fi
+            target/release/examples/a01 --evaluate "$map" 4 2026 --influence "$method" "$pct" \
+                > "$out/live/$method-$pct-$map.csv"
+        done
+    done
+done
+# Repeat the two 25% settings and solo on fresh A03 starts.
+mkdir -p "$out/a03-check"
+for spec in embedding-0 embedding-25 logits-25; do
+    target/release/examples/a01 --evaluate a03 20 73191 --influence "${spec%-*}" "${spec#*-}" \
+        > "$out/a03-check/$spec.csv"
+done
+python3 crates/trackmania/influence_report.py
+```
+
+Open `local/evaluation/influence/report.html` or inspect `summary.csv`.
+Both methods share the endpoints. To try an individual percentage,
+run `target/release/examples/a01 --drive --influence logits 25 a03 --watch`.
+Choose `embedding` to scale the request before the hidden layer or
+`logits` to blend the two action predictions before the sigmoid.
+Use 0 for the retrained solo driver and 100 for full guidance. Live runs
+load `local/a01/influence.json`. The learned silence rule is disabled.
+See the [influence comparison](docs/design.md#continuous-influence).

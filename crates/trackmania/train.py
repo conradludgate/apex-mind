@@ -45,10 +45,12 @@ def initial_embeddings(rows=len(moves.NAMES)):
     return table.astype(np.float32)
 
 
-def forward(params, x, ids=None):
+def forward(params, x, ids=None, *, vectors=None):
     conv, b, dense, c, out, d = params[:6]
     features = np.maximum(x @ conv + b, 0).reshape(len(x), -1)
-    if ids is None:
+    if vectors is not None:
+        goals = vectors
+    elif ids is None:
         goals = np.broadcast_to(NEUTRAL, (len(x), 256))
     elif len(params) == 7:
         goals = params[6][ids]
@@ -64,8 +66,8 @@ def gradients(params, x, y, ids=None):
     return backward(params, x, y, ids)[0]
 
 
-def backward(params, x, y, ids=None):
-    joined, hidden, logits = forward(params, x, ids)
+def backward(params, x, y, ids=None, *, vectors=None):
+    joined, hidden, logits = forward(params, x, ids, vectors=vectors)
     # Independent binary cross entropy for each held key.
     error = (1 / (1 + np.exp(-logits)) - y) / len(y)
     dh = (error @ params[4].T) * (hidden > 0)
@@ -97,7 +99,10 @@ def balanced_order(counts, rng):
     return rng.permutation(np.concatenate([frames, frames + offset]))
 
 
-def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None):
+def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None,
+          vector_sampler=None):
+    if vector_sampler is not None and (ids is None or learned or encoder is not None):
+        raise ValueError("fixed embeddings require precomputed IDs and a frozen vocabulary")
     params = initialize(rng)
     if learned:
         params.append(initial_embeddings() if encoder is None else initial_embeddings(encoder.size + 1))
@@ -118,7 +123,11 @@ def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=
             if ids is not None or encoder is not None:
                 raw = ids[batch] if encoder is None else encoder.select(batch)
                 goals = np.where(dropout.random(len(batch)) < 0.4, 0, raw)
-            grads, signal = backward(params, patches(images[batch]), y[batch], goals)
+            vectors = None
+            if vector_sampler is not None:
+                vectors = vector_sampler(goals, dropout)
+                goals = None
+            grads, signal = backward(params, patches(images[batch]), y[batch], goals, vectors=vectors)
             if encoder is not None:
                 grads.extend(encoder.backward(signal, params[6], goals))
             for p, m, v, g in zip(weights, first, second, grads, strict=True):

@@ -149,8 +149,8 @@ def fit(laps, seed):
     return params
 
 
-def predict(params, lap):
-    screens = lap[0].reshape(1, -1, 2400)
+def predict(params, snapshots):
+    screens = snapshots.reshape(1, -1, 2400)
     return softmax(forward(params, screens)[0][0])
 
 
@@ -175,7 +175,7 @@ def fit_gate(laps, driver, seed):
         proposer = fit(laps[1-fold::2], seed)
         for lap in laps[fold::2]:
             _, target, images, keys = lap
-            prob = predict(proposer, lap)
+            prob = predict(proposer, lap[0])
             ids = expand(prob.argmax(1)+1, len(images))
             silent = train.predict(driver, images, ensemble=False)
             spoken = train.predict(driver, images, ids, ensemble=False)
@@ -191,7 +191,7 @@ def evaluate(params, gate, driver, laps, folder):
     rows, requests, selective, reset = [], [], [], []
     for lap in laps:
         _, target, images, _ = lap
-        prob = predict(params, lap)
+        prob = predict(params, lap[0])
         ids = prob.argmax(1)+1
         gain = gate_features(prob) @ gate
         # Same checkpoint and three-mask input, one independent sequence per decision.

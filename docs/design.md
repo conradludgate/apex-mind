@@ -1047,3 +1047,102 @@ the finish count over the solo driver. This is one live seed with few
 finishes. A follow-up could use paired practice runs to train the
 decision to speak against route progress and recovery instead of replay
 key loss, while checking for directional bias.
+
+### Continuous influence
+
+Can System Two make a proposal every window and let System One use a
+fraction of it? Freeze the seed 42 causal transformer, the 64-token
+teacher's assignments and the embedding table. Disable the learned
+silence decision. Retrain only the System One CNN and dense layers from
+scratch on the same 70 training laps, including their reflected examples.
+Use six map-balanced epochs, Adam, the existing key loss and driver
+seeds 42–45. Training uses teacher requests. Evaluation uses the causal
+planner, with 600 ms publication delay and 100 ms motor delay.
+
+For each training frame with a teacher message, draw the strength
+independently. Use zero with probability 40%, full strength with
+probability 20% and a uniform value between zero and one otherwise.
+Keep the demonstrated keyboard target at every strength. A separate
+binary control uses the same initial weights, batches and dropout masks
+but sends all surviving requests at full strength. Both conditions
+leave the zero row and every learned embedding unchanged.
+
+#### Where to apply influence
+
+Let `z(x, e)` be the four raw key logits for screen history `x` and
+embedding `e`. For each fixed influence α, compare two ways of combining
+the same visual features and the same published token.
+
+- **Embedding scaling** computes `z(x, αe)`. Scaling changes which hidden
+  units are active after the ReLU.
+- **Logit blending** computes `(1 − α) z(x, 0) + α z(x, e)`. Run the
+  dense layers twice, sharing one convolution and one history update.
+
+Both then apply the same sigmoid and live steering tap conversion. The
+endpoints coincide. At 0% the live driver skips planning and uses silence.
+At 100% it always uses the published token. The influence setting stays
+fixed for a whole lap. It is a multiplier on the learned vectors, whose
+lengths can differ. No confidence prediction is trained here.
+
+#### Matched replay frames
+
+Average each metric over four retrained drivers on 20,314 held-out
+frames. The frozen planner sees the same screen sequence in every
+condition. Exact requires agreement on all four keys. Steering restricts
+that score to frames with a human steering input. False steering counts
+predicted steering on frames with neither direction held. Key BCE is
+the sum of binary cross entropies per frame.
+
+| Method | Influence | Exact | Steering | False steering ↓ | Key BCE ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Solo | 0% | 64.00% | 18.83% | 6.25% | 1.209 |
+| Embedding | 10% | 65.08% | 21.69% | 6.22% | 1.200 |
+| Logits | 10% | 64.61% | 18.59% | 5.23% | 1.212 |
+| Embedding | 25% | 65.30% | 27.58% | 9.21% | 1.251 |
+| Logits | 25% | 65.08% | 18.84% | 4.67% | 1.248 |
+| Embedding | 50% | 64.52% | 29.96% | 11.92% | 1.399 |
+| Logits | 50% | 65.27% | 21.89% | 6.09% | 1.367 |
+| Embedding | 75% | 63.69% | 30.40% | 13.54% | 1.569 |
+| Logits | 75% | 64.66% | 27.40% | 10.26% | 1.539 |
+| Full | 100% | 63.06% | 30.53% | 14.69% | 1.750 |
+
+With 25% embedding scaling, training on variable magnitudes raised
+steering-frame agreement from the binary control's 20.35% to 27.58% and
+false steering from 5.55% to 9.21%. The highest exact scores across
+settings were close (65.25% binary and 65.30% variable). Training with
+weak requests can teach the driver to respond strongly even to a small
+vector. Blending provides linear control of logits, while probabilities
+and keyboard decisions still vary nonlinearly.
+
+#### Matched driving and fresh starts
+
+Use the variable-strength driver at seed 42 on one standard and four
+random starts per map (start seed 2026, elevated camera). Every setting
+uses the same 65 starts. The 0% comparison is the same retrained CNN
+driving alone. Once trajectories diverge, the frozen transformer sees
+different screens and can choose different requests on subsequent turns.
+
+| Influence | Embedding finishes | Logit finishes |
+| ---: | ---: | ---: |
+| 0% | 3/65 | 3/65 |
+| 10% | 4/65 | 4/65 |
+| 25% | 5/65 | 7/65 |
+| 50% | 3/65 | 5/65 |
+| 75% | 1/65 | 5/65 |
+| 100% | 1/65 | 1/65 |
+
+All finishes were on A03 and A10. At 25% logit blending the driver
+finished five starts missed by solo and lost one solo finish. The
+earlier 64-slot driver finished 6/65 alone. Part of the apparent headroom
+comes from the weaker solo performance of the retrained checkpoint.
+All settings scored 0/15 on unseen maps.
+
+Both 25% methods finished all five A03 starts while solo finished two.
+To check that result, repeat just these conditions on 20 fresh random
+A03 starts (seed 73191, exclude the standard start). Solo finished 18/20
+and each method finished 16/20. Both gained two finishes and lost four.
+On the 14 starts each shared with solo, embedding scaling averaged
+1.881 s slower and logit blending averaged 0.039 s faster than solo.
+Those time comparisons exclude failures. The fresh starts do not
+confirm a finish advantage. Test additional maps and driver seeds before
+adopting a default strength.

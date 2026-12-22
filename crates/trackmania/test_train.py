@@ -6,6 +6,8 @@ import unittest
 import numpy as np
 
 import train
+import influence
+import influence_report
 import planner
 import transformer
 import vocabulary as vocab
@@ -209,6 +211,61 @@ class TrainingTests(unittest.TestCase):
         x = transformer.gate_features(p)[0]
         self.assertEqual(len(x), 193)
         np.testing.assert_array_equal(x[[0, 1, 64, 128, 192]], [1, .25, .75, 1, .75])
+
+    def test_frozen_teacher_ids_preserve_orientation_and_lap_tails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "a01" / "intent"
+            folder.mkdir(parents=True)
+            paths = [folder / f"{i}.samples" for i in range(2)]
+            paths[0].write_bytes(bytes(44 * 801))
+            paths[1].write_bytes(bytes(45 * 801))
+            profile = folder / "train.csv"
+            profile.write_text("map,lap,request_ms,token,reflected\n"
+                               "a01,0,0,56,62\na01,1,0,64,41\na01,1,600,7,7\n")
+            ids = influence.teacher_ids(paths, profile)
+        np.testing.assert_array_equal(ids, np.repeat([56, 0, 64, 7, 62, 0, 41, 7],
+                                                     [30, 14, 30, 15] * 2))
+
+    def test_strength_sampling_and_frozen_strategy_gradients(self):
+        rng = np.random.default_rng(7)
+        alpha = influence.magnitudes(rng, 10000)
+        self.assertAlmostEqual((alpha == 1).mean(), 1 / 3, delta=.02)
+        self.assertTrue(np.all((alpha >= 0) & (alpha <= 1)))
+        x = train.patches(rng.random((3, 2, 20, 40), dtype=np.float32))
+        y = np.ones((3, 4), np.float32)
+        params = train.initialize(rng)
+        table = train.initial_embeddings(65)
+        ids = np.array([0, 6, 64])
+        fixed, _ = train.backward(params, x, y, vectors=table[ids] * .25)
+        control, _ = train.backward(params + [table * .25], x, y, ids)
+        for a, b in zip(fixed, control[:6], strict=True):
+            np.testing.assert_array_equal(a, b)
+
+    def test_embedding_scaling_and_logit_blending_straddle_relu(self):
+        params = [np.zeros_like(p) for p in train.initialize(np.random.default_rng(42))]
+        params.append(np.zeros((65, 256), np.float32))
+        params[6][1, 0] = 1
+        params[2][-256, 0] = 1
+        params[3][0] = -.5
+        params[4][0, 0] = 1
+        frames = np.zeros((2, 2, 20, 40), np.float32)
+        result = {(method, level): logits for method, level, logits in
+                  influence.sweep(params, frames, np.array([0, 1]))}
+        self.assertEqual(len(result), 10)
+        for logits in result.values():
+            self.assertFalse(logits[0].any())
+        self.assertEqual(result["shared", 0][1, 0], 0)
+        self.assertEqual(result["shared", 100][1, 0], .5)
+        self.assertEqual(result["embedding", 50][1, 0], 0)
+        self.assertEqual(result["logits", 50][1, 0], .25)
+
+    def test_paired_finishes_distinguish_same_totals_on_different_starts(self):
+        solo = [dict(map="a03", trial=0, finish_ms=20000), dict(map="a03", trial=1, finish_ms=0)]
+        aided = [dict(map="a03", trial=0, finish_ms=0), dict(map="a03", trial=1, finish_ms=21000)]
+        runs = {("shared", 0): solo, ("logits", 25): aided}
+        baseline, comparison = influence_report.summary({key: {} for key in runs}, runs)
+        self.assertEqual(baseline["finishes"], comparison["finishes"])
+        self.assertEqual((comparison["gained"], comparison["lost"]), (1, 1))
 
     def test_planner_observes_only_the_prior_window_and_resets(self):
         images = np.broadcast_to(np.arange(91)[:, None, None, None], (91, 2, 20, 40))

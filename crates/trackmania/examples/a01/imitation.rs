@@ -51,8 +51,47 @@ fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] 
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Influence {
+    Embedding(u8),
+    Logits(u8),
+}
+
+impl Influence {
+    fn apply(
+        self,
+        strategy: &[f32; 256],
+        mut predict: impl FnMut(&[f32; 256]) -> [f32; 4],
+    ) -> [f32; 4] {
+        match self {
+            Self::Embedding(0) | Self::Logits(0) => predict(&[0.; 256]),
+            Self::Embedding(100) | Self::Logits(100) => predict(strategy),
+            Self::Embedding(percent) => {
+                let alpha = f32::from(percent) / 100.;
+                predict(&strategy.map(|v| v * alpha))
+            }
+            Self::Logits(percent) => {
+                let alpha = f32::from(percent) / 100.;
+                let solo = predict(&[0.; 256]);
+                let full = predict(strategy);
+                std::array::from_fn(|i| (1. - alpha) * solo[i] + alpha * full[i])
+            }
+        }
+    }
+}
+
 impl Model {
     fn predict(&self, now: &[u8], previous: &[u8], strategy: &[f32; 256]) -> [f32; 4] {
+        self.influenced(now, previous, strategy, Influence::Embedding(100))
+    }
+
+    fn influenced(
+        &self,
+        now: &[u8],
+        previous: &[u8],
+        strategy: &[f32; 256],
+        influence: Influence,
+    ) -> [f32; 4] {
         let [conv, b, dense, c, out, d] = &self.weights;
         let mut features = Vec::with_capacity(171 * 8 + 256);
         for y in (0..=16).step_by(2) {
@@ -66,9 +105,14 @@ impl Model {
                 features.extend(linear::<8>(&patch, conv, b).map(|v| v.max(0.)));
             }
         }
-        features.extend_from_slice(strategy);
-        let hidden = linear::<32>(&features, dense, c).map(|v| v.max(0.));
-        linear(&hidden, out, d)
+        // Both logit passes see exactly the same visual features and history.
+        let visual = features.len();
+        influence.apply(strategy, |vector| {
+            features.truncate(visual);
+            features.extend_from_slice(vector);
+            let hidden = linear::<32>(&features, dense, c).map(|v| v.max(0.));
+            linear(&hidden, out, d)
+        })
     }
 }
 
@@ -251,18 +295,24 @@ pub struct Cnn {
     planning: Planning,
     memory: transformer::Memory,
     selective: bool,
+    influence: Influence,
     history: VecDeque<[u8; 800]>,
     residual: f32,
 }
 
 impl Cnn {
-    pub fn load(dir: &Path, name: &str, size: Option<usize>) -> RenderResult<Self> {
+    pub fn load(
+        dir: &Path,
+        name: &str,
+        size: Option<usize>,
+        influence: Influence,
+    ) -> RenderResult<Self> {
         let selective = name == "selective";
         let file = if selective { "transformer" } else { name };
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
         if (name == "system-two") != model.planner.is_some()
-            || (file == "transformer") != model.transformer.is_some()
+            || matches!(file, "transformer" | "influence") != model.transformer.is_some()
         {
             return Err("unexpected planner mode".into());
         }
@@ -326,13 +376,19 @@ impl Cnn {
             planning: Planning::default(),
             memory: transformer::Memory::default(),
             selective,
+            influence,
             history: VecDeque::new(),
             residual: 0.,
         })
     }
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
         let now = image(pixels);
-        let slot = if let Some(planner) = &self.model.planner {
+        let slot = if matches!(
+            self.influence,
+            Influence::Embedding(0) | Influence::Logits(0)
+        ) {
+            0
+        } else if let Some(planner) = &self.model.planner {
             self.planning
                 .update(ms, &now, |x| winner(&planner.predict(x)) + 1)
         } else if let Some(transformer) = &self.model.transformer {
@@ -343,7 +399,12 @@ impl Cnn {
             slot
         };
         let previous = self.history.front().unwrap_or(&now);
-        let logits = self.model.predict(&now, previous, &self.strategies[slot]);
+        let logits = if slot == 0 {
+            self.model.predict(&now, previous, &self.strategies[0])
+        } else {
+            self.model
+                .influenced(&now, previous, &self.strategies[slot], self.influence)
+        };
         // Independent IDs have no defined mirror partner.
         let logits = if self.model.independent_tokens {
             logits
@@ -385,6 +446,18 @@ impl Cnn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_precedes_relu_and_blending_follows_it() {
+        let predict = |s: &[f32; 256]| [(s[0] - 0.5).max(0.); 4];
+        let strategy = [1.; 256];
+        for mode in [Influence::Embedding, Influence::Logits] {
+            assert_eq!(mode(0).apply(&strategy, predict), [0.; 4]);
+            assert_eq!(mode(100).apply(&strategy, predict), [0.5; 4]);
+        }
+        assert_eq!(Influence::Embedding(50).apply(&strategy, predict), [0.; 4]);
+        assert_eq!(Influence::Logits(50).apply(&strategy, predict), [0.25; 4]);
+    }
 
     #[test]
     fn planner_holds_each_prediction_until_the_next_window() {

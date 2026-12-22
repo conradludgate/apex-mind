@@ -1,4 +1,10 @@
-use super::{RenderResult, imitation::Goal, mesh::Track, policy::Driver, renderer, save};
+use super::{
+    RenderResult,
+    imitation::{Goal, Influence},
+    mesh::Track,
+    policy::Driver,
+    renderer, save,
+};
 use std::{
     fs,
     io::{Read, Write},
@@ -74,11 +80,34 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "system-two"
                 | "transformer"
                 | "selective"
+                | "influence"
         ) || vocabulary_size(name).is_some())
     {
         return (Some(name), rest);
     }
     (None, args)
+}
+
+fn parse_influence<'a>(
+    model: Option<&str>,
+    args: &'a [String],
+) -> RenderResult<(Influence, &'a [String])> {
+    if model != Some("influence") {
+        return Ok((Influence::Embedding(100), args));
+    }
+    let [method, value, rest @ ..] = args else {
+        return Err("expected --influence embedding|logits PERCENT".into());
+    };
+    let percent = value.parse::<u8>()?;
+    if percent > 100 {
+        return Err("influence must be between 0 and 100".into());
+    }
+    let influence = match method.as_str() {
+        "embedding" => Influence::Embedding(percent),
+        "logits" => Influence::Logits(percent),
+        _ => return Err("expected embedding or logits".into()),
+    };
+    Ok((influence, rest))
 }
 
 pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
@@ -87,6 +116,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
         _ => model_option(args),
     };
+    let (influence, rest) = parse_influence(name, rest)?;
     let (map, rest) = match rest.split_first() {
         Some((flag, rest)) if campaign(flag).is_some() => (flag.as_str(), rest),
         _ => ("a01", rest),
@@ -99,7 +129,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -112,10 +142,13 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         None
     };
     let mut model = name
-        .map(|n| super::imitation::Cnn::load(dir, n, vocabulary_size(n)))
+        .map(|n| super::imitation::Cnn::load(dir, n, vocabulary_size(n), influence))
         .transpose()?;
     let mut driver = Driver::default();
     let mut recording = name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive"));
+    if name == Some("influence") {
+        recording.push_str(&format!("-{influence:?}"));
+    }
     if let Some(Request { start, goal }) = request {
         if name == Some("vocabulary") || name.and_then(vocabulary_size).is_some() {
             recording.push_str(&format!("-{start}-token-{goal}"));
@@ -230,11 +263,12 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
     let (model, options) = model_option(options);
+    let (influence, options) = parse_influence(model, options)?;
     let name = model.unwrap_or("tmx");
     let (request, options) = parse_request(options, Some(name))?;
     let (camera, pitch) = match options {
@@ -256,7 +290,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         } else {
             start(&mut seed)
         };
-        let mut model = super::imitation::Cnn::load(dir, name, vocabulary_size(name))?;
+        let mut model = super::imitation::Cnn::load(dir, name, vocabulary_size(name), influence)?;
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -558,6 +592,19 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn influence_requires_a_method_and_percentage() {
+        let args = ["--influence", "logits", "25", "a03"].map(String::from);
+        let (name, rest) = model_option(&args);
+        let (mode, rest) = parse_influence(name, rest).unwrap();
+        assert_eq!(mode, Influence::Logits(25));
+        assert_eq!(rest, ["a03"]);
+        assert!(parse_influence(name, &[]).is_err());
+        for pair in [["embedding", "101"], ["logits", "-1"], ["other", "50"]] {
+            assert!(parse_influence(name, &pair.map(String::from)).is_err());
+        }
+    }
+
     #[test]
     fn campaign_separates_test_maps_and_parses_finish_only_ghosts() {
         assert_eq!(campaign("a06"), Some((2, true)));
