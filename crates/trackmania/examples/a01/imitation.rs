@@ -254,21 +254,46 @@ fn winner(logits: &[f32; 64]) -> usize {
     (1..64).fold(0, |best, i| if logits[i] > logits[best] { i } else { best })
 }
 
-#[derive(Default)]
-struct Planning {
-    previous: Option<[u8; 800]>,
-    older: Option<[u8; 800]>,
-    pending: usize,
-    active: usize,
+// A logistic policy over the transformer's distribution and confidence.
+// Both the message and its strength wait for the publication deadline.
+pub struct Policy([f32; 66]);
+
+impl Policy {
+    pub fn parse(bytes: &[u8]) -> RenderResult<Self> {
+        let weights: Vec<f32> = serde_json::from_slice(bytes)?;
+        if weights.iter().any(|w| !w.is_finite()) {
+            return Err("invalid policy coefficient".into());
+        }
+        Ok(Self(
+            weights
+                .try_into()
+                .map_err(|_| "expected 66 policy coefficients")?,
+        ))
+    }
+
+    fn percent(&self, probs: &[f32; 64]) -> u8 {
+        let confidence = probs[winner(probs)];
+        let score = self.0[0]
+            + self.0[1] * (2. * confidence - 1.)
+            + probs
+                .iter()
+                .zip(&self.0[2..])
+                .map(|(p, w)| p * w)
+                .sum::<f32>();
+        (100. / (1. + (-score).exp())).round() as u8
+    }
 }
 
-impl Planning {
-    fn update(
-        &mut self,
-        ms: usize,
-        now: &[u8; 800],
-        predict: impl FnOnce(&[f32]) -> usize,
-    ) -> usize {
+#[derive(Default)]
+struct Planning<T> {
+    previous: Option<[u8; 800]>,
+    older: Option<[u8; 800]>,
+    pending: T,
+    active: T,
+}
+
+impl<T: Copy> Planning<T> {
+    fn update(&mut self, ms: usize, now: &[u8; 800], predict: impl FnOnce(&[f32]) -> T) -> T {
         if ms.is_multiple_of(300) {
             if ms.is_multiple_of(600) {
                 self.active = self.pending;
@@ -292,7 +317,8 @@ impl Planning {
 pub struct Cnn {
     strategies: Vec<[f32; 256]>,
     model: Model,
-    planning: Planning,
+    planning: Planning<(usize, u8)>,
+    policy: Option<Policy>,
     memory: transformer::Memory,
     selective: bool,
     influence: Influence,
@@ -308,7 +334,16 @@ impl Cnn {
         influence: Influence,
     ) -> RenderResult<Self> {
         let selective = name == "selective";
-        let file = if selective { "transformer" } else { name };
+        let policy = if name == "adaptive" {
+            Some(Policy::parse(&fs::read(dir.join("adaptive.json"))?)?)
+        } else {
+            None
+        };
+        let file = match name {
+            "adaptive" => "influence",
+            "selective" => "transformer",
+            _ => name,
+        };
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
         if (name == "system-two") != model.planner.is_some()
@@ -374,6 +409,7 @@ impl Cnn {
             strategies,
             model,
             planning: Planning::default(),
+            policy,
             memory: transformer::Memory::default(),
             selective,
             influence,
@@ -381,29 +417,51 @@ impl Cnn {
             residual: 0.,
         })
     }
+    pub fn practice(dir: &Path, policy: Policy) -> RenderResult<Self> {
+        let mut model = Self::load(dir, "influence", None, Influence::Logits(100))?;
+        model.policy = Some(policy);
+        Ok(model)
+    }
+
+    pub fn published(&self) -> (usize, u8) {
+        self.planning.active
+    }
+
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
         let now = image(pixels);
-        let slot = if matches!(
+        let (slot, strength) = if matches!(
             self.influence,
             Influence::Embedding(0) | Influence::Logits(0)
         ) {
-            0
+            (0, 0)
         } else if let Some(planner) = &self.model.planner {
             self.planning
-                .update(ms, &now, |x| winner(&planner.predict(x)) + 1)
+                .update(ms, &now, |x| (winner(&planner.predict(x)) + 1, 100))
         } else if let Some(transformer) = &self.model.transformer {
             self.planning.update(ms, &now, |x| {
-                transformer.message(&mut self.memory, x, self.selective)
+                if let Some(policy) = &self.policy {
+                    transformer.adaptive(&mut self.memory, x, policy)
+                } else {
+                    (
+                        transformer.message(&mut self.memory, x, self.selective),
+                        100,
+                    )
+                }
             })
         } else {
-            slot
+            (slot, 100)
+        };
+        let influence = if self.policy.is_some() {
+            Influence::Logits(strength)
+        } else {
+            self.influence
         };
         let previous = self.history.front().unwrap_or(&now);
         let logits = if slot == 0 {
             self.model.predict(&now, previous, &self.strategies[0])
         } else {
             self.model
-                .influenced(&now, previous, &self.strategies[slot], self.influence)
+                .influenced(&now, previous, &self.strategies[slot], influence)
         };
         // Independent IDs have no defined mirror partner.
         let logits = if self.model.independent_tokens {
@@ -446,6 +504,32 @@ impl Cnn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adaptive_strength_is_published_with_the_message() {
+        let mut state = Planning::default();
+        let screen = [0; 800];
+        assert_eq!(state.update(0, &screen, |_| (4, 25)), (0, 0));
+        assert_eq!(state.update(600, &screen, |_| (6, 0)), (4, 25));
+        assert_eq!(state.update(900, &screen, |_| unreachable!()), (4, 25));
+        assert_eq!(state.update(1200, &screen, |_| (2, 50)), (6, 0));
+    }
+
+    #[test]
+    fn policy_responds_to_confidence_and_identity() {
+        let mut policy = Policy([0.; 66]);
+        policy.0[0] = (1.0_f32 / 3.).ln();
+        let mut p = [0.; 64];
+        p[0] = 1.;
+        assert_eq!(policy.percent(&p), 25);
+        policy.0[1] = 1.;
+        assert!(policy.percent(&p) > 25);
+        policy.0[2] = -2.;
+        assert!(policy.percent(&p) < 25);
+        p.swap(0, 63);
+        assert!(policy.percent(&p) > 25);
+        assert!(Policy::parse(b"[1]").is_err());
+    }
 
     #[test]
     fn scaling_precedes_relu_and_blending_follows_it() {

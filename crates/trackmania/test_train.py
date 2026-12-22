@@ -9,6 +9,8 @@ import train
 import influence
 import influence_report
 import planner
+import practice
+import practice_report
 import transformer
 import vocabulary as vocab
 from vocabulary_report import coverage, usage
@@ -266,6 +268,40 @@ class TrainingTests(unittest.TestCase):
         baseline, comparison = influence_report.summary({key: {} for key in runs}, runs)
         self.assertEqual(baseline["finishes"], comparison["finishes"])
         self.assertEqual((comparison["gained"], comparison["lost"]), (1, 1))
+
+    def test_practice_comparison_checks_pairing_and_gate_counts(self):
+        win = dict(cp1_ms="15000", cp2_ms="", finish_ms="25000")
+        timeout = dict(cp1_ms="0", cp2_ms="", finish_ms="0")
+        group = {"0": {1: win, 2: win}, "25": {1: win, 2: timeout},
+                 "adaptive": {1: timeout, 2: win}}
+        adaptive = list(practice_report.compare(group))[-1]
+        self.assertEqual(adaptive["gained_vs_fixed"], 1)
+        self.assertEqual(adaptive["lost_vs_fixed"], 1)
+        self.assertEqual(adaptive["checkpoints"], 1)
+        group["adaptive"].pop(2)
+        with self.assertRaises(ValueError):
+            list(practice_report.compare(group))
+
+    def test_practice_reward_requires_an_official_finish_for_the_bonus(self):
+        near = practice.reward(dict(progress=1., splits=[10000, 0, 0]))
+        early = practice.reward(dict(progress=.6, splits=[10000, 0, 20000]))
+        late = practice.reward(dict(progress=.9, splits=[10000, 0, 30000]))
+        self.assertEqual(near, 1.25)
+        self.assertGreater(early, late)
+        self.assertGreater(late, near)
+
+    def test_practice_updates_follow_the_better_paired_policy(self):
+        plus = dict(track="a01", seed=4, start=[.2, 1.], reward=.7)
+        minus = dict(plus, reward=.2)
+        zero = np.zeros(2)
+        directions = np.array([[1., -1.]])
+        step = practice.update(zero, directions, [plus, minus])
+        self.assertGreater(step[0], 0)
+        self.assertLess(step[1], 0)
+        np.testing.assert_allclose(practice.update(zero, directions, [minus, plus]), -step)
+        np.testing.assert_array_equal(practice.update(zero, directions, [plus, plus]), zero)
+        with self.assertRaises(ValueError):
+            practice.update(zero, directions, [plus, dict(minus, seed=5)])
 
     def test_planner_observes_only_the_prior_window_and_resets(self):
         images = np.broadcast_to(np.arange(91)[:, None, None, None], (91, 2, 20, 40))

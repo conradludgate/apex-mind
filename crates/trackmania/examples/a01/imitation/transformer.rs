@@ -96,6 +96,17 @@ impl Transformer {
         (logits, best + 1, gain)
     }
 
+    pub(super) fn adaptive(
+        &self,
+        memory: &mut Memory,
+        input: &[f32],
+        policy: &super::Policy,
+    ) -> (usize, u8) {
+        let (mut probs, id, _) = self.step(memory, input);
+        softmax(&mut probs);
+        (id, policy.percent(&probs))
+    }
+
     pub(super) fn message(&self, memory: &mut Memory, input: &[f32], selective: bool) -> usize {
         let (_, id, gain) = self.step(memory, input);
         if selective && gain <= 0. { 0 } else { id }

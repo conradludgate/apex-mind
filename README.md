@@ -469,3 +469,42 @@ Choose `embedding` to scale the request before the hidden layer or
 Use 0 for the retrained solo driver and 100 for full guidance. Live runs
 load `local/a01/influence.json`. The learned silence rule is disabled.
 See the [influence comparison](docs/design.md#continuous-influence).
+
+### Learn influence through practice
+
+Start with `local/a01/influence.json` from the variable-strength driver
+and the ten training maps' cached `intent/ghost-0.poses` files. Only the
+practice evaluator uses the routes. The policy sees the transformer's
+proposal probabilities. The trainer runs 240 real attempts through the
+headless driver. Adjust `--workers` for the number of concurrent renderers.
+
+```sh
+cargo build --locked --release --example a01
+python3 crates/trackmania/practice.py --workers 5
+target/release/examples/a01 --drive --adaptive a03 --watch
+```
+
+Training writes the final weights to `local/a01/adaptive.json` and the
+practice log to `local/evaluation/practice/history.jsonl`. Keep the weights
+paired with the same `influence.json`. Compare against the original sweep
+and a fresh set of random starts using the following commands. The report
+expects the solo and 25% logit CSVs from the sweep above.
+
+```sh
+out=local/evaluation/practice
+mkdir -p "$out/fresh" "$out/original"
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for pct in 0 25; do
+        target/release/examples/a01 --evaluate "$map" 5 90210 --influence logits "$pct" \
+            > "$out/fresh/$pct-$map.csv"
+    done
+    target/release/examples/a01 --evaluate "$map" 5 90210 --adaptive > "$out/fresh/adaptive-$map.csv"
+    target/release/examples/a01 --evaluate "$map" 4 2026 --adaptive > "$out/original/adaptive-$map.csv"
+done
+python3 crates/trackmania/practice_report.py
+```
+
+Open `local/evaluation/practice/report.html` for paired results, lap times
+and influence by token. Each entry in the adaptive CSV's `messages` column
+is a published `token@percent`, starting at 600 ms. See the
+[practice experiment](docs/design.md#learning-influence-through-practice).

@@ -1146,3 +1146,95 @@ On the 14 starts each shared with solo, embedding scaling averaged
 Those time comparisons exclude failures. The fresh starts do not
 confirm a finish advantage. Test additional maps and driver seeds before
 adopting a default strength.
+
+### Learning influence through practice
+
+Freeze the variable-strength System One driver and the 64-token causal
+transformer at seed 42. Give System Two a small policy that chooses how
+strongly each proposed manoeuvre should affect the action logits. This
+is a first reinforcement learning experiment with episodic rewards and
+policy search. Only the influence policy learns during practice.
+
+#### Decisions and timing
+
+At each decision the policy receives the transformer's 64 probabilities
+and its confidence (twice the largest probability minus one). Apply a
+linear function with a bias, a sigmoid and rounding to a whole percentage.
+The initial bias is log(1/3) and the remaining weights start at zero,
+so the first unperturbed policy always selects 25%. Publish the token
+and percentage together after 600 ms. Blend the solo and conditioned
+logits at this strength until the next publication. System One still has
+its 100 ms motor delay. Each restart clears pending requests and memory.
+
+Neither the map nor the simulator state is a policy input. Practice uses
+ordinary starts, the same renderer, delayed controls and the same 60 s
+timeout. There are no saved-state branches. The policy cannot inspect
+the reward or the route during a race.
+
+#### Practice reward
+
+For each training map, the evaluator measures distance along one existing
+training ghost's path. It matches the car to a nearby point within 20 m
+and keeps the furthest progress reached. Limit the forward search along
+the route to twice the displacement from the last match plus 3 m. This
+lets a car rejoin after a wide line and limits shortcuts across nearby
+sections. The resulting fraction is an approximation. It can miss a
+different line or reach one even if the car misses the finish gate.
+
+Score a run with the following terms.
+
+- Route fraction from 0 to 1, set to 1 on an official finish.
+- 0.25 per accepted intermediate checkpoint.
+- Only on an official finish, 2 minus elapsed time divided by 60 seconds.
+
+No new human key labels enter this stage. The scoring rule still depends
+on a reference path for each training map.
+
+#### Policy search
+
+Use 12 batches of ten pairs. For each training map in a batch, draw a
+fresh starting offset and speed, then two policies displaced by plus and
+minus 0.45 times the same standard Gaussian vector. Run both from the
+same start. For each pair multiply the vector by the reward difference
+(positive perturbation minus negative). Add 0.3 times the mean of these
+products to the policy weights, divided by the larger of 0.1 and the
+root mean square difference across the batch. Use random seed 31337
+and evaluate the final weights without exploration. This assigns credit
+to the whole episode. It does not identify which decision caused a crash.
+
+#### Results
+
+The 240 exploratory attempts produced 22 finishes (18 A03, two A10,
+one A02 and one A12). Repeating the A02 and A12 attempts with the same
+perturbations and starts reproduced both finishes. Those results belong
+to exploratory policies. Average exploratory reward fell from 0.593 in
+the first three batches to 0.503 in the last three. Both the perturbations
+and starting conditions vary between batches.
+
+Compare the final policy with the same solo driver and fixed 25% blend.
+Use five fresh randomized starts per map (seed 90210, excluding the
+standard spawn) and report the original influence sweep separately.
+The original set reuses its recorded baseline runs. Checkpoint totals
+exclude finishes and count each accepted intermediate gate.
+
+| Starts | Policy | Checkpoints | Finishes |
+| --- | --- | ---: | ---: |
+| Fresh | Solo | 12 | 6/65 |
+| Fresh | Fixed 25% | 14 | 3/65 |
+| Fresh | Adaptive | 12 | 4/65 |
+| Original | Solo | 16 | 3/65 |
+| Original | Fixed 25% | 15 | 7/65 |
+| Original | Adaptive | 16 | 3/65 |
+
+On fresh starts the adaptive policy gained two finishes over fixed
+blending and lost one. On original starts it lost four and gained none.
+All adaptive finishes were on A03. All three policies scored 0/15 on
+unseen A13–A15 in each set.
+
+Across 6,205 published messages on fresh starts, the mean influence was
+25.49% with a range of 17–53%. ID 62 (accelerating right) averaged
+31.1% and ID 6 (sharp left) averaged 20.5%. Longer attempts contribute
+more messages, including time spent stuck. The policy varies its
+influence, but one training seed and these finish counts give no clear
+driving advantage. A next test could assign credit over shorter windows
+and measure recovery after leaving the route.

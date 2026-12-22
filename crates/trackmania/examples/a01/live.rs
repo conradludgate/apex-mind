@@ -80,6 +80,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "system-two"
                 | "transformer"
                 | "selective"
+                | "adaptive"
                 | "influence"
         ) || vocabulary_size(name).is_some())
     {
@@ -129,7 +130,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -260,10 +261,13 @@ fn start(seed: &mut u64) -> (f32, f32) {
     (1.5 * unit() - 0.75, 5. * unit())
 }
 
+mod practice;
+pub use practice::practice;
+
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -283,7 +287,9 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let mut seed = seed.parse::<u64>()?;
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = super::camera_renderer(&vertices, camera != "chase", pitch)?;
-    println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms");
+    let adaptive = name == "adaptive";
+    let extra = if adaptive { ",messages" } else { "" };
+    println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms{extra}");
     for trial in 0..=count {
         let (x, v) = if trial == 0 {
             (0., 0.)
@@ -291,6 +297,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
             start(&mut seed)
         };
         let mut model = super::imitation::Cnn::load(dir, name, vocabulary_size(name), influence)?;
+        let mut messages = Vec::new();
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -301,7 +308,14 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                     &render,
                     None,
                     |_, _, _| Ok(()),
-                    |ms, pixels| model.keys(ms, pixels, active_goal(request, ms)),
+                    |ms, pixels| {
+                        let keys = model.keys(ms, pixels, active_goal(request, ms));
+                        if adaptive && ms > 0 && ms.is_multiple_of(600) {
+                            let (token, percent) = model.published();
+                            messages.push(format!("{token}@{percent}"));
+                        }
+                        keys
+                    },
                 )
             },
         )?;
@@ -315,7 +329,12 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         } else {
             String::new()
         };
-        println!("{map},{camera},{trial},{x},{v},{first},{cp2},{finish}");
+        let extra = if adaptive {
+            format!(",{}", messages.join(" "))
+        } else {
+            String::new()
+        };
+        println!("{map},{camera},{trial},{x},{v},{first},{cp2},{finish}{extra}");
     }
     Ok(())
 }
