@@ -1,7 +1,8 @@
 # Apex Mind
 
 A Rust project exploring how an AI player can plan ahead and react under
-human-like constraints. Trackmania is the first environment.
+human-like constraints. [TrackMania Nations Forever](docs/design.md#trackmania-nations-forever)
+is the first environment.
 
 **System One** drives continuously with a nominal 100 ms reaction time.
 **System Two** develops a strategy before a run, revises it during the run

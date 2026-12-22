@@ -126,6 +126,32 @@ exit may minimise expected time including mistakes. For a record attempt, a
 riskier line may maximise the chance of beating a target within a fixed number
 of retries. Record the objective and reset cost alongside results.
 
+## TrackMania Nations Forever
+
+Start with the free game's Stadium campaign. At 100 Hz each physics tick
+lasts 10 ms, so System One's baseline delay is ten ticks. Keep the engine's
+delay in units of time and let the adapter handle tick boundaries.
+
+The first headless simulator to evaluate is [TMNF-C](https://github.com/adonis-singh/TMNF-C).
+Its C simulator can step independent races on the CPU from local snapshots.
+The [asset preparation guide](https://github.com/adonis-singh/TMNF-C/blob/main/docs/LOCAL_ASSETS.md)
+requires installed game packs and a running game under Wine with TMInterface
+to capture track, vehicle and route data. Reuse those snapshots for headless
+runs. Keep captures, extracted assets and binaries containing game data out
+of the repository.
+
+Before choosing a Rust integration, replay recorded inputs on A01-Race from
+a fixed start. Compare position, velocity, checkpoint times and finish time
+against a game recording. Repeat from a saved state, then change one steering
+input and check that the trajectories diverge. Record simulator and game
+versions alongside any mismatch. Keep exact state and rewind confined to
+the experiment harness.
+
+[ForeverValidator](https://github.com/Skycrafter-dev/ForeverValidator) also
+supports stepping and rewinding Stadium simulations. Its documented setup
+requires a complete United Forever installation, so it cannot serve as the
+baseline for players with only Nations Forever.
+
 ## First experiments
 
 1. Build a scripted Rust environment with a sudden disturbance and a deliberately
@@ -140,6 +166,6 @@ of retries. Record the objective and reset cost alongside results.
 4. Report finish rate, median and best valid time, resets, recovery time and
    missed deadlines. Keep the attempt budget fixed so failed runs remain visible.
 
-The Trackmania version and integration method, available prior track information,
+The simulator integration, available prior track information,
 planner budget and learning algorithms remain open. Start with scripted policies
 to test the timing contract before choosing a model or training stack.
