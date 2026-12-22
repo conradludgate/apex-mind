@@ -395,3 +395,31 @@ predictions with held-out replays. Rust loads the seed 42 pair from
 `local/a01/system-two.json`. Try `target/release/examples/a01 --drive
 --system-two a03 --watch` to watch it. The planner supplies its own
 messages, so omit `--request`. See the [planner results](docs/design.md#predicting-messages-with-system-two).
+
+### Compare System Two with causal attention and learned silence
+
+Reuse the 64-token driver, profiles, MLP and release build above.
+Each seed trains one transformer and two auxiliary models for the
+decision to stay silent. The seed 42 checkpoint in
+`local/a01/transformer.json` serves both live modes. Use `--transformer`
+to send every proposal or `--selective` to send only proposals predicted
+to improve key imitation. Both also work with `--drive`.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+for seed in 42 43 44 45; do
+    python3 crates/trackmania/transformer.py --seed "$seed"
+done
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for mode in transformer selective; do
+        target/release/examples/a01 --evaluate "$map" 4 2026 --"$mode" \
+            > "local/evaluation/transformer/$mode-$map.csv"
+    done
+done
+```
+
+Inspect `local/evaluation/transformer/seed-*/tokens.csv` for proposals,
+estimated gains and the predictions with attention history cleared.
+Each seed's `keys.csv` scores all three conditions on replay frames.
+Compare with the solo and MLP outputs in `local/evaluation/planner/`.
+See the [working memory experiment](docs/design.md#working-memory-and-learned-silence).

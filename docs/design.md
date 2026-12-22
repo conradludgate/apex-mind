@@ -959,3 +959,91 @@ start finished in both conditions. Two finishes were unique to the
 planner and five were unique to the solo driver. Both scored 0/15 on
 unseen A13–A15. With one live planner seed and few finishes, these
 results favour keeping the planner experimental.
+
+### Working memory and learned silence
+
+Keep System One and its independent 64-slot vocabulary frozen at seed 42.
+At each 600 ms decision, give the planner the same three road masks as
+the MLP. Project them to 64 values and append one position to a causal
+transformer. Its two blocks each have four 16-dimensional attention
+heads and a 128-unit ReLU feed-forward layer, with residual connections
+and root mean square normalisation. Subtract 0.02, 0.08, 0.25 or 1.0 per
+position of age from attention scores in the respective heads. This gives
+each head a different preference for recent observations.
+
+The Rust driver caches keys and values from all decisions in the current
+lap (at most 100 positions in a 60 s run). It clears the cache on restart
+and keeps updating it during silence. At load time, check five consecutive
+predictions and their estimated gains against the Python trainer. The
+planner still waits 600 ms to publish and the driver still takes 100 ms
+to apply keys. Only the screen history reaches the planner at runtime.
+
+Train on the same 70 demonstration laps and their reflections for 20 epochs
+with batches of eight sequences, Adam at 0.0005 and categorical loss on
+the next window's teacher ID. Mask future positions and ignore padding and
+unlabelled tails in the loss. No validation lap supplies a training target.
+
+#### Learning when to speak
+
+The planner proposes its most likely ID. To learn the value of sending it,
+divide the training laps into two groups by alternating lap index. Train
+an auxiliary transformer on each half with its reflections and use it to
+propose messages on the other half. This avoids using a proposer's own
+training predictions to decide when to speak.
+
+On each original training window, compare the frozen driver's mean key
+loss under the proposal and under silence on identical replay frames.
+The target gain is silent loss minus proposed loss. Fit ridge regression
+with unit penalty to the probabilities, a one-hot proposal, its confidence
+in the proposed slot and an intercept. Send the proposal only for positive
+predicted gain. Otherwise publish the zero vector for the entire window,
+replacing any earlier request. This estimates imitation benefit on human
+trajectories. It has no reward for finishing a lap.
+
+#### Replay comparison
+
+Average over planner seeds 42–45 on the same 659 labelled decisions and
+20,314 frames as the MLP. The token score measures the proposal before
+the silence decision. Steering and false steering use the definitions
+from the MLP experiment.
+
+| Planner | Token accuracy | Exact keys | Steering | False steering ↓ | Key BCE ↓ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| System One alone | — | 64.61% | 16.30% | 3.88% | 1.237 |
+| MLP | 41.73% | 62.96% | 31.24% | 15.53% | 1.572 |
+| Transformer | 41.46% | 63.42% | 31.41% | 14.50% | 1.571 |
+| Transformer with silence | 41.46% | 64.58% | 19.41% | 5.73% | 1.249 |
+| Transformer with memory reset at each decision | 28.95% | 57.79% | 18.27% | 15.42% | 1.699 |
+
+Removing earlier positions from the trained transformer changed 52.5%
+of its proposals. It uses working memory, though it scored similarly to
+the MLP trained for short histories. The reset test changes the context
+at inference only.
+
+The silence rule suppressed 89.83% of proposals. It reduced false steering
+at the cost of much of the improvement during turns. Across the four
+seeds it suppressed all 389 proposals for ID 62 and all 74 for ID 63,
+the two main right-turn messages. It passed 67 of 434 for ID 56 and
+63 of 92 for ID 6, both associated with left turns. This asymmetry is a
+reason to examine the learned rule before relying on it for driving.
+
+#### Matched driving comparison
+
+Run both transformer modes with planner seed 42 on the same 13 maps
+and five starts per map as the MLP test. Reuse the recorded solo and MLP
+results after checking the frozen driver weights and all start parameters.
+Both transformer modes share a checkpoint and differ only in whether
+the predicted gain can veto a request.
+
+| Planner | A03 | A10 | Unseen A13–A15 | Total finishes |
+| --- | ---: | ---: | ---: | ---: |
+| System One alone | 3/5 | 3/5 | 0/15 | 6/65 |
+| MLP | 3/5 | 0/5 | 0/15 | 3/65 |
+| Transformer | 2/5 | 0/5 | 0/15 | 2/65 |
+| Transformer with silence | 1/5 | 1/5 | 0/15 | 2/65 |
+
+The two transformer modes finished different starts. Neither improved
+the finish count over the solo driver. This is one live seed with few
+finishes. A follow-up could use paired practice runs to train the
+decision to speak against route progress and recovery instead of replay
+key loss, while checking for directional bias.

@@ -1,4 +1,5 @@
 //! Both ghost collection and live inference use the same pixel reduction.
+mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -34,6 +35,7 @@ struct Model {
     #[serde(default)]
     independent_tokens: bool,
     planner: Option<Planner>,
+    transformer: Option<transformer::Transformer>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -204,6 +206,10 @@ impl Planner {
     }
 }
 
+fn winner(logits: &[f32; 64]) -> usize {
+    (1..64).fold(0, |best, i| if logits[i] > logits[best] { i } else { best })
+}
+
 #[derive(Default)]
 struct Planning {
     previous: Option<[u8; 800]>,
@@ -217,7 +223,7 @@ impl Planning {
         &mut self,
         ms: usize,
         now: &[u8; 800],
-        predict: impl FnOnce(&[f32]) -> [f32; 64],
+        predict: impl FnOnce(&[f32]) -> usize,
     ) -> usize {
         if ms.is_multiple_of(300) {
             if ms.is_multiple_of(600) {
@@ -231,10 +237,7 @@ impl Planning {
                 .flatten()
                 .map(|&x| x as f32 / 64.)
                 .collect();
-                let logits = predict(&input);
-                let best =
-                    (1..64).fold(0, |best, i| if logits[i] > logits[best] { i } else { best });
-                self.pending = best + 1;
+                self.pending = predict(&input);
             }
             self.older = self.previous.replace(*now);
         }
@@ -246,18 +249,28 @@ pub struct Cnn {
     strategies: Vec<[f32; 256]>,
     model: Model,
     planning: Planning,
+    memory: transformer::Memory,
+    selective: bool,
     history: VecDeque<[u8; 800]>,
     residual: f32,
 }
 
 impl Cnn {
-    pub fn load(path: &Path, size: Option<usize>, planned: bool) -> RenderResult<Self> {
+    pub fn load(dir: &Path, name: &str, size: Option<usize>) -> RenderResult<Self> {
+        let selective = name == "selective";
+        let file = if selective { "transformer" } else { name };
+        let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if planned != model.planner.is_some() {
+        if (name == "system-two") != model.planner.is_some()
+            || (file == "transformer") != model.transformer.is_some()
+        {
             return Err("unexpected planner mode".into());
         }
         let size = if let Some(planner) = &model.planner {
             planner.validate()?;
+            Some(64)
+        } else if let Some(transformer) = &model.transformer {
+            transformer.validate()?;
             Some(64)
         } else {
             size
@@ -311,15 +324,23 @@ impl Cnn {
             strategies,
             model,
             planning: Planning::default(),
+            memory: transformer::Memory::default(),
+            selective,
             history: VecDeque::new(),
             residual: 0.,
         })
     }
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
         let now = image(pixels);
-        let slot = match &self.model.planner {
-            Some(planner) => self.planning.update(ms, &now, |x| planner.predict(x)),
-            None => slot,
+        let slot = if let Some(planner) = &self.model.planner {
+            self.planning
+                .update(ms, &now, |x| winner(&planner.predict(x)) + 1)
+        } else if let Some(transformer) = &self.model.transformer {
+            self.planning.update(ms, &now, |x| {
+                transformer.message(&mut self.memory, x, self.selective)
+            })
+        } else {
+            slot
         };
         let previous = self.history.front().unwrap_or(&now);
         let logits = self.model.predict(&now, previous, &self.strategies[slot]);
@@ -383,12 +404,12 @@ mod tests {
                 let mut logits = [0.; 64];
                 logits[63 - calls] = 1.;
                 calls += 1;
-                logits
+                winner(&logits) + 1
             });
             assert_eq!(slot, [0, 64, 63][ms / 600]);
         }
         assert_eq!(calls, 3);
-        assert_eq!(Planning::default().update(0, &[0; 800], |_| [0.; 64]), 0);
+        assert_eq!(Planning::default().update(0, &[0; 800], |_| 1), 0);
     }
 
     #[test]

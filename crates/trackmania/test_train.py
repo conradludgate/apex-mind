@@ -7,6 +7,7 @@ import numpy as np
 
 import train
 import planner
+import transformer
 import vocabulary as vocab
 from vocabulary_report import coverage, usage
 import manoeuvres as moves
@@ -172,6 +173,42 @@ class TrainingTests(unittest.TestCase):
         mirrored = train.predict(params, images[:, :, :, ::-1], moves.MIRROR[ids])
         np.testing.assert_allclose(original, mirrored[:, [0, 1, 3, 2]])
         np.testing.assert_allclose(original[::6], train.predict(params, images)[::6])
+
+    def test_causal_attention_ignores_future_frames_and_padding(self):
+        params = transformer.initialize(42)
+        x = np.random.default_rng(1).normal(size=(2, 6, 2400)).astype(np.float32)
+        logits = transformer.forward(params, x)[0]
+        prefix = transformer.forward(params, x[:, :3])[0]
+        np.testing.assert_allclose(logits[:, :3], prefix, atol=1e-5)
+        x[:, :3] = 0
+        changed = transformer.forward(params, x)[0]
+        self.assertFalse(np.allclose(logits[:, -1], changed[:, -1]))
+
+    def test_transformer_derivatives(self):
+        rng = np.random.default_rng(21)
+        params = [w.astype(float) for w in transformer.initialize(2)]
+        x = rng.normal(size=(1, 4, 2400))
+        logits, cache = transformer.forward(params, x)
+        direction = rng.normal(size=logits.shape)
+        grads = transformer.backward(params, x, cache, direction)
+        for w, grad in zip(params, grads, strict=True):
+            index = np.unravel_index(np.argmax(abs(grad)), w.shape)
+            start = w[index]
+            w[index] = start + 1e-6
+            plus = transformer.forward(params, x)[0]
+            w[index] = start - 1e-6
+            minus = transformer.forward(params, x)[0]
+            w[index] = start
+            self.assertAlmostEqual(grad[index], np.sum((plus-minus)*direction) / 2e-6, places=5)
+
+    def test_selective_plans_replace_prior_messages_with_silence(self):
+        np.testing.assert_array_equal(transformer.expand([6, 0, 64], 92),
+                                      np.repeat([0, 6, 0, 64], [30, 30, 30, 2]))
+        p = np.zeros((1, 64), np.float32)
+        p[0, [0, 63]] = [.25, .75]
+        x = transformer.gate_features(p)[0]
+        self.assertEqual(len(x), 193)
+        np.testing.assert_array_equal(x[[0, 1, 64, 128, 192]], [1, .25, .75, 1, .75])
 
     def test_planner_observes_only_the_prior_window_and_resets(self):
         images = np.broadcast_to(np.arange(91)[:, None, None, None], (91, 2, 20, 40))
