@@ -7,6 +7,8 @@ is the first environment.
 **System One** drives continuously with a nominal 100 ms reaction time.
 **System Two** develops a strategy through practice runs and revises it
 while driving. It tests ideas by asking System One to try them on the track.
+In a separate [training experiment](#learn-from-system-twos-successful-attempts),
+System Two drives alone and teaches a new System One through its successful laps.
 Neither system can query the simulator. Both work from imperfect observations.
 Even a well-chosen action can lose precision on its way to the game.
 
@@ -508,3 +510,36 @@ Open `local/evaluation/practice/report.html` for paired results, lap times
 and influence by token. Each entry in the adaptive CSV's `messages` column
 is a published `token@percent`, starting at 600 ms. See the
 [practice experiment](docs/design.md#learning-influence-through-practice).
+
+### Learn from System Two's successful attempts
+
+Reuse the ten training maps' `--dataset --intent` samples, campaign scenes
+and live helper. Only the teacher trainer needs the demonstration samples.
+Choose a new collection seed and output directory for each experiment.
+Collection skips the standard start and refuses to overwrite an existing
+seed/map under `local/a01/internalise/`.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+python3 crates/trackmania/direct.py
+out=local/evaluation/intuition
+mkdir -p "$out/practice" "$out/fresh" "$out/original"
+for map in $(awk '$4 == "train" {print $1}' crates/trackmania/smoke/campaign.txt); do
+    target/release/examples/a01 --evaluate "$map" 18 48155 --direct --collect \
+        > "$out/practice/$map.csv"
+done
+python3 crates/trackmania/internalise.py 48155 "$out/practice"
+python3 crates/trackmania/internalise.py 48155 "$out/practice" --leave-one-out
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for mode in direct student; do
+        target/release/examples/a01 --evaluate "$map" 5 90210 --"$mode" > "$out/fresh/$mode-$map.csv"
+        target/release/examples/a01 --evaluate "$map" 4 2026 --"$mode" > "$out/original/$mode-$map.csv"
+    done
+done
+```
+
+Exclude trial zero from the fresh results. Use `--drive --direct a03` or
+`--drive --student a03` to run either checkpoint independently. Both
+`direct.json` and `student.json` live under `local/a01/`. See the
+[design and results](docs/design.md#internalising-successful-system-two-actions).

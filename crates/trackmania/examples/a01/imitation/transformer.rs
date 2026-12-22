@@ -17,9 +17,11 @@ const SIZES: [usize; 10] = [
 #[derive(serde::Deserialize)]
 pub(super) struct Transformer {
     weights: [Vec<f32>; 10],
+    #[serde(default)]
     gate: Vec<f32>,
     check: Vec<u8>,
     logits: Vec<f32>,
+    #[serde(default)]
     gains: Vec<f32>,
 }
 
@@ -75,7 +77,7 @@ fn attend(qkv: &[f32; 192], history: &mut Vec<[f32; 128]>) -> [f32; 64] {
 }
 
 impl Transformer {
-    fn step(&self, memory: &mut Memory, input: &[f32]) -> ([f32; 64], usize, f32) {
+    pub(super) fn forward(&self, memory: &mut Memory, input: &[f32]) -> [f32; 64] {
         let mut x = project::<64>(input, &self.weights[0]);
         for (layer, history) in memory.layers.iter_mut().enumerate() {
             let i = 1 + layer * 4;
@@ -85,7 +87,11 @@ impl Transformer {
             let hidden = project::<128>(&norm(&x), &self.weights[i + 2]).map(|v| v.max(0.));
             x = super::linear(&hidden, &self.weights[i + 3], &x);
         }
-        let logits = project::<64>(&norm(&x), &self.weights[9]);
+        project::<64>(&norm(&x), &self.weights[9])
+    }
+
+    fn step(&self, memory: &mut Memory, input: &[f32]) -> ([f32; 64], usize, f32) {
+        let logits = self.forward(memory, input);
         let best = super::winner(&logits);
         let mut p = logits;
         softmax(&mut p);
@@ -112,23 +118,30 @@ impl Transformer {
         if selective && gain <= 0. { 0 } else { id }
     }
 
-    pub(super) fn validate(&self) -> RenderResult<()> {
+    pub(super) fn validate(&self, direct: bool) -> RenderResult<()> {
         if self.weights.each_ref().map(Vec::len) != SIZES
-            || self.gate.len() != 193
+            || self.gate.len() != if direct { 0 } else { 193 }
             || self.check.len() != 5 * 2400
             || self.logits.len() != 5 * 64
-            || self.gains.len() != 5
+            || self.gains.len() != if direct { 0 } else { 5 }
         {
             return Err("unexpected transformer shape".into());
         }
         let mut memory = Memory::default();
         for (i, screen) in self.check.as_chunks::<2400>().0.iter().enumerate() {
             let input: Vec<_> = screen.iter().map(|&v| v as f32 / 64.).collect();
-            let (logits, _, gain) = self.step(&mut memory, &input);
+            let logits = if direct {
+                self.forward(&mut memory, &input)
+            } else {
+                let (logits, _, gain) = self.step(&mut memory, &input);
+                if !gain.is_finite() || (gain - self.gains[i]).abs() > 0.001 {
+                    return Err("transformer gate disagrees with trainer".into());
+                }
+                logits
+            };
             if logits
                 .iter()
                 .zip(&self.logits[i * 64..])
-                .chain([(&gain, &self.gains[i])])
                 .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.001)
             {
                 return Err("incremental transformer disagrees with trainer".into());
@@ -164,15 +177,20 @@ mod tests {
             logits: vec![0.; 5 * 64],
             gains: vec![0.; 5],
         };
-        model.validate().unwrap();
+        model.validate(false).unwrap();
+        assert!(model.validate(true).is_err());
         let mut memory = Memory::default();
         assert_eq!(model.message(&mut memory, &[0.; 2400], false), 1);
         assert_eq!(model.message(&mut memory, &[0.; 2400], true), 0);
         model.gate[65] = 1.;
         assert_eq!(model.message(&mut memory, &[0.; 2400], true), 1);
         assert_eq!(memory.layers[0].len(), 3);
-        assert!(model.validate().is_err());
+        assert!(model.validate(false).is_err());
         model.gate.pop();
-        assert!(model.validate().is_err());
+        assert!(model.validate(false).is_err());
+        model.gate.clear();
+        model.gains.clear();
+        model.validate(true).unwrap();
+        assert!(model.validate(false).is_err());
     }
 }

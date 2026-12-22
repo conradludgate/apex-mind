@@ -1,6 +1,6 @@
 use super::{
     RenderResult,
-    imitation::{Goal, Influence},
+    imitation::{Controller, Goal, Influence, image},
     mesh::Track,
     policy::Driver,
     renderer, save,
@@ -80,6 +80,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "system-two"
                 | "transformer"
                 | "selective"
+                | "direct"
+                | "student"
                 | "adaptive"
                 | "influence"
         ) || vocabulary_size(name).is_some())
@@ -130,7 +132,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -143,7 +145,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         None
     };
     let mut model = name
-        .map(|n| super::imitation::Cnn::load(dir, n, vocabulary_size(n), influence))
+        .map(|n| Controller::load(dir, n, vocabulary_size(n), influence))
         .transpose()?;
     let mut driver = Driver::default();
     let mut recording = name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive"));
@@ -267,7 +269,7 @@ pub use practice::practice;
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -275,6 +277,8 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let (influence, options) = parse_influence(model, options)?;
     let name = model.unwrap_or("tmx");
     let (request, options) = parse_request(options, Some(name))?;
+    let collect = name == "direct" && options == ["--collect"];
+    let options = if collect { &[][..] } else { options };
     let (camera, pitch) = match options {
         [] => ("elevated", 0.),
         [s] if s == "--chase" => ("chase", 0.),
@@ -282,22 +286,31 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         [s] if s == "--high" => ("high", 0.04),
         _ => return Err("invalid camera".into()),
     };
-    let (checkpoints, _) = campaign(map).ok_or("invalid map")?;
+    let (checkpoints, training) = campaign(map).ok_or("invalid map")?;
     let count = count.parse::<u32>()?;
     let mut seed = seed.parse::<u64>()?;
+    let collection = dir.join("internalise").join(seed.to_string()).join(map);
+    if collect {
+        if !training {
+            return Err("collection requires a training map".into());
+        }
+        fs::create_dir_all(collection.parent().unwrap())?;
+        fs::create_dir(&collection)?;
+    }
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = super::camera_renderer(&vertices, camera != "chase", pitch)?;
     let adaptive = name == "adaptive";
     let extra = if adaptive { ",messages" } else { "" };
     println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms{extra}");
-    for trial in 0..=count {
+    for trial in u32::from(collect)..=count {
         let (x, v) = if trial == 0 {
             (0., 0.)
         } else {
             start(&mut seed)
         };
-        let mut model = super::imitation::Cnn::load(dir, name, vocabulary_size(name), influence)?;
+        let mut model = Controller::load(dir, name, vocabulary_size(name), influence)?;
         let mut messages = Vec::new();
+        let mut examples = Vec::new();
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -310,8 +323,16 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                     |_, _, _| Ok(()),
                     |ms, pixels| {
                         let keys = model.keys(ms, pixels, active_goal(request, ms));
-                        if adaptive && ms > 0 && ms.is_multiple_of(600) {
-                            let (token, percent) = model.published();
+                        if collect {
+                            examples.push(keys);
+                            examples.extend_from_slice(&image(pixels));
+                        }
+                        if adaptive
+                            && ms > 0
+                            && ms.is_multiple_of(600)
+                            && let Controller::Reactive(cnn) = &model
+                        {
+                            let (token, percent) = cnn.published();
                             messages.push(format!("{token}@{percent}"));
                         }
                         keys
@@ -319,6 +340,9 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                 )
             },
         )?;
+        if collect && let Some(samples) = successful_samples(&examples, finish) {
+            fs::write(collection.join(format!("{trial}.samples")), samples)?;
+        }
         let first = if checkpoints == 0 {
             String::new()
         } else {
@@ -337,6 +361,17 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         println!("{map},{camera},{trial},{x},{v},{first},{cp2},{finish}{extra}");
     }
     Ok(())
+}
+
+// Keep the screen at intention time with its own keys. They arrive 100 ms
+// later, so exclude commands still queued at the official finish.
+fn successful_samples(examples: &[u8], finish: u32) -> Option<&[u8]> {
+    const PERIOD: usize = FRAME_TICKS * TICK_MS;
+    let start = 600 / PERIOD;
+    let end = (finish as usize)
+        .saturating_sub(DELAY_TICKS * TICK_MS)
+        .div_ceil(PERIOD);
+    (end > start).then(|| &examples[start * 801..end * 801])
 }
 
 fn geometry(dir: &Path) -> RenderResult<Vec<[f32; 4]>> {
@@ -611,6 +646,17 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn collect_only_effective_intentions_from_finished_laps() {
+        let frames: Vec<_> = (0u8..40).flat_map(|i| [i; 801]).collect();
+        assert!(successful_samples(&frames, 0).is_none());
+        assert!(successful_samples(&frames, 700).is_none());
+        assert_eq!(successful_samples(&frames, 720).unwrap(), &[30; 801]);
+        let kept = successful_samples(&frames, 730).unwrap();
+        assert_eq!(kept.len(), 1602);
+        assert_eq!(kept[801], 31);
+    }
+
     #[test]
     fn influence_requires_a_method_and_percentage() {
         let args = ["--influence", "logits", "25", "a03"].map(String::from);

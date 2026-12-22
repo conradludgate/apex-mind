@@ -6,6 +6,8 @@ import unittest
 import numpy as np
 
 import train
+import direct
+import internalise
 import influence
 import influence_report
 import planner
@@ -18,6 +20,38 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_direct_keyboard_future_window_and_partial_slot(self):
+        keys = np.zeros((63, 4), np.float32)
+        keys[:30] = 1
+        keys[31, 2] = keys[59, 1] = keys[62, 3] = 1
+        y, counts = direct.targets(keys)
+        self.assertEqual(y.shape, (2, 64))
+        self.assertEqual(y[0, 2], .5)
+        self.assertEqual(y[0, 57], .5)
+        self.assertEqual(y[1, 7], 1)
+        self.assertEqual(y.sum(), 2)
+        self.assertEqual(counts.sum(), 33 * 4)
+        self.assertFalse(counts[:, 60:].any())
+        self.assertEqual(counts[1, 7], 1)
+        self.assertEqual(direct.targets(keys[:30])[0].shape, (0, 64))
+
+    def test_student_checks_finish_and_sample_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "a03"
+            folder.mkdir()
+            (root / "a03.csv").write_text(
+                "map,trial,finish_ms\na03,1,730\na03,2,0\n")
+            lap = folder / "1.samples"
+            lap.write_bytes(bytes(801))
+            with self.assertRaises(ValueError):
+                internalise.successes(root, root)
+            lap.write_bytes(bytes(1602))
+            self.assertEqual(internalise.successes(root, root), [lap])
+            (folder / "2.samples").write_bytes(bytes(1602))
+            with self.assertRaises(ValueError):
+                internalise.successes(root, root)
+
     def test_exchange_laps_are_disjoint_and_sorted_by_time(self):
         manifest = Path(train.__file__).with_name("smoke") / "a01-tmx.txt"
         rows = [tuple(map(int, row.split())) for row in manifest.read_text().splitlines()]

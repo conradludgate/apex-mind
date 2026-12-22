@@ -355,7 +355,7 @@ impl Cnn {
             planner.validate()?;
             Some(64)
         } else if let Some(transformer) = &model.transformer {
-            transformer.validate()?;
+            transformer.validate(false)?;
             Some(64)
         } else {
             size
@@ -485,18 +485,83 @@ impl Cnn {
             self.history.pop_front();
         }
         self.history.push_back(now);
-        let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
-        let pedals = u8::from(gas > 0.5) | (u8::from(brake > 0.5) << 1);
-        // Preserve weak steering requests as a density of digital taps.
-        self.residual += ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
-        if self.residual > 0.5 {
-            self.residual -= 1.;
-            pedals | 8
-        } else if self.residual < -0.5 {
-            self.residual += 1.;
-            pedals | 4
+        keyboard(
+            logits,
+            self.model.steering_gain.unwrap_or(1.),
+            &mut self.residual,
+        )
+    }
+}
+
+fn keyboard(logits: [f32; 4], gain: f32, residual: &mut f32) -> u8 {
+    let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
+    let pedals = u8::from(gas > 0.5) | (u8::from(brake > 0.5) << 1);
+    // Preserve weak steering requests as a density of digital taps.
+    *residual += ((right - left) * gain).clamp(-1., 1.);
+    if *residual > 0.5 {
+        *residual -= 1.;
+        pedals | 8
+    } else if *residual < -0.5 {
+        *residual += 1.;
+        pedals | 4
+    } else {
+        pedals
+    }
+}
+
+pub struct Direct {
+    model: transformer::Transformer,
+    memory: transformer::Memory,
+    planning: Planning<Option<[f32; 64]>>,
+    residual: f32,
+}
+
+impl Direct {
+    fn keys(&mut self, ms: usize, pixels: &[u8]) -> u8 {
+        let plan = self.planning.update(ms, &image(pixels), |x| {
+            Some(self.model.forward(&mut self.memory, x))
+        });
+        let Some(plan) = plan else { return 0 };
+        // Fifteen 40 ms predictions. Keep the four unused outputs out of playback.
+        let offset = (ms % 600) / 40 * 4;
+        let logits = std::array::from_fn(|i| plan[offset + i]);
+        keyboard(logits, 1.5, &mut self.residual)
+    }
+}
+
+pub enum Controller {
+    Reactive(Box<Cnn>),
+    Direct(Box<Direct>),
+}
+
+impl Controller {
+    pub fn load(
+        dir: &Path,
+        name: &str,
+        size: Option<usize>,
+        influence: Influence,
+    ) -> RenderResult<Self> {
+        if name == "direct" {
+            let model: transformer::Transformer =
+                serde_json::from_slice(&fs::read(dir.join("direct.json"))?)?;
+            model.validate(true)?;
+            Ok(Self::Direct(Box::new(Direct {
+                model,
+                memory: transformer::Memory::default(),
+                planning: Planning::default(),
+                residual: 0.,
+            })))
         } else {
-            pedals
+            Ok(Self::Reactive(Box::new(Cnn::load(
+                dir, name, size, influence,
+            )?)))
+        }
+    }
+
+    pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
+        match self {
+            Self::Reactive(cnn) => cnn.keys(ms, pixels, slot),
+            Self::Direct(teacher) => teacher.keys(ms, pixels),
         }
     }
 }

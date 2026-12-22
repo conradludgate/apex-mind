@@ -36,7 +36,9 @@ outcomes from another process.
 At each decision tick, the reactive policy uses the available observation
 history, its own previous commands and any applicable plan. It can estimate the
 current state from that history, correct a slide or drive without a plan.
-Only System One issues actions. It never waits for the planner.
+In paired driving, only System One issues actions. It never waits for the
+planner. During [teacher practice](#internalising-successful-system-two-actions),
+System Two can take the keyboard for an entire attempt with System One absent.
 
 ### Simulation time and reaction latency
 
@@ -315,8 +317,11 @@ Compare learning curves with observation alone and practice from scratch,
 including transfer to unseen levels. The replay studies below use a larger
 dataset to test individual components. They do not test this goal yet.
 
-System One needs to drive an unfamiliar track before it can benefit from a
-plan. Use a 256-value zero vector for normal driving and initialise every run
+The first training sequence teaches System One to drive an unfamiliar track
+before introducing plans. An alternative is to teach System Two first and
+let System One learn entirely from its successful attempts.
+
+Use a 256-value zero vector for normal driving and initialise every run
 with cleared history. The same interface can later carry published strategies.
 Zero inputs give the strategy weights zero gradient, so the initial model
 cannot be expected to interpret a nonzero plan.
@@ -1238,3 +1243,82 @@ more messages, including time spent stuck. The policy varies its
 influence, but one training seed and these finish counts give no clear
 driving advantage. A next test could assign credit over shorter windows
 and measure recovery after leaving the route.
+
+### Internalising successful System Two actions
+
+Can a fast reflex emerge by imitating slower, deliberate play? Give the
+keyboard to one policy for a whole run. This lets us test whether System
+One can later repeat a skill without a plan, even when nobody has shown
+it a human replay. The two policies share the visual representation and
+key interface. Each starts with independent randomly initialised weights.
+
+1. **Teach System Two to drive.** Train a causal transformer on the 70
+   training demonstrations from the manoeuvre split, including mirrored
+   views (20 epochs, seed 42). Every 600 ms it sees the current 40 × 20
+   road mask and masks from 300 and 600 ms ago. Attention retains earlier
+   decisions within this attempt. Replace token selection with 15 sets of
+   four key logits covering the next plan. Mask the four spare outputs
+   and incomplete tails. Each 40 ms slot minimises binary cross entropy
+   over its two 20 ms key samples.
+2. **Practise in the game.** A decision at time t publishes at t + 600 ms.
+   Its first keys reach the game at t + 700 ms and its last at t + 1,280 ms.
+   The keyboard starts released. Both policies threshold the pedals and
+   turn the difference in steering probabilities into digital taps at
+   gain 1.5. Only the environment steps physics. The teacher observes
+   rendered screens, with no map ID, pose, route oracle or simulation
+   queries. Its weights stay fixed throughout collection.
+3. **Keep successful experience.** The evaluator saves a lap only when
+   the game registers a finish within 60 seconds. Pair each screen with
+   the actual key intention issued on that tick. Discard the first 600 ms
+   and keys still queued at the finish. The teacher has already waited
+   for its plan, so shifting the labels again would teach the wrong timing.
+   Checkpoints and lap time never enter the student's loss.
+4. **Internalise the actions.** Train a fresh System One CNN for 12 epochs
+   (seed 42) on those pairs and their reflections. Predict four key bits
+   with binary cross entropy from the mask and its change over 100 ms,
+   padding the start of each saved sequence with its first mask. Keep
+   strategy input zero. No teacher weights, logits, human labels or
+   failed attempts enter this step. Run the student alone at 50 Hz with
+   the usual 100 ms reaction delay.
+
+This is imitation with success filtering. The filter assigns credit to
+an entire lap, including mistakes the teacher recovered from. The student
+also has to infer from local motion what the teacher decided using longer
+history. Compare finishes and checkpoint counts in closed-loop driving.
+A high key match can come from holding the accelerator on straight sections.
+
+#### First run
+
+With 18 random starts on each of ten training maps (seed 48155), the
+teacher finished 3/180 attempts. A03 took 37.57 and 59.67 seconds and
+A12 took 49.26 seconds. Those laps supplied 7,221 intentions before
+mirroring. Separate students trained on two laps at a time matched all
+four thresholded keys on 81.5%, 68.1% and 71.8% of the respective
+held-out laps. On frames with a steering key down the corresponding
+rates were 3.0%, 0.5% and 1.5%. These scores precede conversion to taps.
+
+The live student trained on all three laps. Each group has five starts
+per map across 13 maps. Fresh uses five random starts (90210), original
+uses the standard spawn plus four random starts (2026). The earlier solo
+model saw human demonstrations directly and used a different training
+recipe. Its archived runs provide context on the same starts.
+
+| Driver | Fresh checkpoints | Fresh finishes | Original checkpoints | Original finishes |
+| --- | ---: | ---: | ---: | ---: |
+| Direct System Two | 9 | 0/65 | 10 | 0/65 |
+| Internalised System One | 11 | 3/65 | 9 | 0/65 |
+| Earlier solo System One | 12 | 6/65 | 16 | 3/65 |
+
+All three scored zero finishes on A13–A15. The student finished fresh
+A03 trials 3 and 5 in 58.79 and 58.93 seconds, reproduced on a second
+run. It also finished fresh A10 trial 5 in 16.63 seconds. Only the
+teacher had seen A10 demonstrations. As a sanity check, holding accelerate
+from 100 ms onward with no steering finished 6/10 A03 starts (different
+starts from the student's two finishes) and 0/10 A10 starts.
+
+This establishes that the student can finish independently. One model
+seed, three source laps and weak held-out steering leave the advantage
+over the teacher uncertain. Next, try extracting successful checkpoint
+approaches from incomplete practice attempts. Compare against whole laps
+at the same practice budget, keeping human demonstrations confined to
+System Two and evaluating steering and finishes separately.
