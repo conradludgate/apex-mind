@@ -5,8 +5,9 @@ human-like constraints. [TrackMania Nations Forever](docs/design.md#trackmania-n
 is the first environment.
 
 **System One** drives continuously with a nominal 100 ms reaction time.
-**System Two** develops a strategy before a run, revises it during the run
-and learns from earlier attempts. Both work from imperfect observations.
+**System Two** develops a strategy through practice runs and revises it
+while driving. It tests ideas by asking System One to try them on the track.
+Neither system can query the simulator. Both work from imperfect observations.
 Even a well-chosen action can lose precision on its way to the game.
 
 For example, the planner might ask for a wide entry to preserve speed through

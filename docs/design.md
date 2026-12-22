@@ -26,9 +26,10 @@ checkpoint, a drift or a steering axis is.
 
 The adapter splits raw state into two paths. Perception produces the shared
 observations available to both systems. A separate recorder can retain ground
-truth for scoring, debugging and training. A planner running during a race cannot
-consult that recorder. Past experience and advance knowledge must be declared
-as part of each experiment.
+truth for scoring and debugging. Neither system can read that recorder, even
+between runs. Only the environment adapter controls the simulator. The planner
+cannot step it, inspect hidden state, rewind, fork a run or request predicted
+outcomes from another process.
 
 ## System One drives continuously
 
@@ -52,7 +53,8 @@ actions can still occur during the delay.
 
 ## System Two plans ahead
 
-Before a run, the planner can study permitted track information and earlier runs.
+On an unfamiliar track the planner starts with skills learned elsewhere.
+Before subsequent runs it can use what the player observed during practice.
 During a run it consumes snapshots of the same delayed history as System One.
 A missed checkpoint approach, unexpected landing or persistent departure from
 the intended line can trigger a revision. Planning takes longer than a reactive
@@ -116,10 +118,22 @@ completion times. Replay recorded publication times when testing the driver.
 
 ## Experience and strategy
 
-Keep short-lived policy state separate from persistent track knowledge, recorded
-attempts and learned skills. Between runs, compare intended lines with actual
-outcomes and identify where deviations cost time. Repeated recovery techniques
-could eventually become learned reactive skills.
+Practice uses the same environment, observation limits, reaction delay, motor
+noise and restart rules as a scored run. A headless backend can run faster
+than real time while preserving these constraints in game time. Each attempt
+counts against the practice budget, including failed and abandoned runs.
+
+For example, suppose System Two suspects that braking earlier for the first
+corner would improve the exit from the second. On the next attempt it asks
+System One to slow down sooner. It compares the next visible checkpoint split
+with earlier splits and records whether the player made it through both turns.
+Trying a second line costs another attempt. The planner can reason about a
+line it has never driven, but only driving it produces new evidence.
+
+Keep short-lived policy state separate from persistent track knowledge and
+learned skills. Store plans, perceived observations, intended commands and
+player-visible results in practice memory. Exclude exact trajectories and
+post-noise commands known only to the recorder.
 
 Evaluate candidate lines over multiple noisy attempts. For a race, a reliable
 exit may minimise expected time including mistakes. For a record attempt, a
@@ -161,11 +175,13 @@ baseline for players with only Nations Forever.
    A recorded trace cannot measure how a different input would change the car.
    Use a closed-loop environment for driving comparisons.
 3. Compare reactive driving alone, a fixed pre-run plan and live replanning on
-   matched tracks and seeds. Repeat with noise disabled. Separate blind runs,
-   advance study and repeated practice. Include a forced deviation.
+   matched tracks and seeds. Repeat with noise disabled. Compare first attempts
+   with runs after equal practice budgets. Include a forced deviation.
+   Replay identical player histories while varying hidden recorder data.
+   With fixed seeds and timing, plans and decisions must stay identical.
 4. Report finish rate, median and best valid time, resets, recovery time and
    missed deadlines. Keep the attempt budget fixed so failed runs remain visible.
 
-The simulator integration, available prior track information,
-planner budget and learning algorithms remain open. Start with scripted policies
+The simulator integration, practice and planning budgets, and learning
+algorithms remain open. Start with scripted policies
 to test the timing contract before choosing a model or training stack.
