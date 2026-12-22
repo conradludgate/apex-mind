@@ -6,9 +6,11 @@ build=$(mktemp -d "$root/../../../target/tmnf-smoke.XXXXXXXX")
 trap 'rm -rf "$build"' EXIT
 export TMPDIR="$build"
 
+mode=--gravity
 name=gravity
 assets="$root/../../../local/a01"
-if [ "${1:-}" = --a01 ]; then
+if [ "${1:-}" = --a01 ] || [ "${1:-}" = --scene ]; then
+    mode=$1
     shift
     name=a01
     for file in game-mask.bin A01.tmnftrack A01.tmnfroute A01.tmnfvehicle \
@@ -33,6 +35,11 @@ if [ "$name" = a01 ]; then
     set -- "$@" -DTMNF_GAME_MASK="$assets/game-mask.bin"
 fi
 cmake -S "$src" -B "$build/native" "$@"
+if [ "$mode" = --scene ]; then
+    cmake --build "$build/native" --target export_viewer_scene --parallel 4
+    python3 "$root/scene.py" "$build/native/export_viewer_scene"
+    exit
+fi
 cmake --build "$build/native" --target tmnf_physics --parallel 4
 cc -std=c11 -Wall -Wextra -ffp-contract=off -I"$src/src" -c "$root/$name.c" -o "$build/test.o"
 rustc --edition 2024 --test "$root/$name.rs" -o "$build/test" \

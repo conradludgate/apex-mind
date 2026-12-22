@@ -16,7 +16,7 @@ within its reaction budget while the planner works out a different line.
 
 ## Project status
 
-The workspace contains two library scaffolds, native smoke tests and an [initial design](docs/design.md).
+The workspace contains two library scaffolds, native smoke tests, an offscreen renderer and an [initial design](docs/design.md).
 The Rust harness can drive A01 headlessly from recorded controls. The AI player is still at the design stage.
 
 | Crate | Intended responsibility |
@@ -68,3 +68,33 @@ the same source tarball as the gravity test.
 
 Repeat offline with `./local/a01/a01-test --nocapture`. The binary contains
 game-derived data. Keep it and all fixtures in the ignored `local/` directory.
+
+## Render A01 without a window
+
+With the A01 fixtures and original campaign challenge in place, export the
+fastest ghost and the collision mesh once. The export uses the same native
+build prerequisites and optional tarball as the replay test.
+
+```sh
+./crates/trackmania/smoke/run.sh --scene
+cargo run --locked --example a01
+```
+
+The Rust example needs a Vulkan loader and driver. On NixOS, enter `nix-shell`
+from the repository root before the commands above to expose the loader and
+native build tools alongside your Rust toolchain. Mesa lavapipe works on
+CPU-only Linux hosts. The example reads `local/a01/scene.json` and writes
+320 × 180 RGBA PNGs into `local/a01/frames/`. Filenames give simulated
+milliseconds from spawn. These are diagnostic chase-camera views with
+simplified surfaces and a proxy car. There is no game HUD.
+
+By default the example saves five views. Request individual times on the
+10 ms physics grid or the entire lap at 50 Hz, including the finish.
+
+```sh
+cargo run --locked --example a01 -- 0 9000 24540
+cargo run --locked --example a01 -- --lap
+```
+
+Each frame uses the replay pose for its timestamp regardless of rendering
+speed. The example reuses the scene and GPU resources across frames.

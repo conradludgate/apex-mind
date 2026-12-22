@@ -1,0 +1,29 @@
+"""Export the local A01 collision mesh and fastest campaign ghost via TMNF-C."""
+import hashlib
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+local = Path(__file__).resolve().parents[3] / "local"
+assets = local / "a01"
+challenge = local / "tmnf/app/GameData/Tracks/Campaigns/Nations/White/A01-Race.Challenge.Gbx"
+header, *events = (assets / "ghost-0.txt").read_text().splitlines()
+# The exporter samples before integration. Include the final post-finish pose.
+ticks = int(header.split()[-1]) // 10 + 1
+inputs = bytearray(72 * ticks)
+# TMNFRaceInputs digital fields in the pinned src/vehicle.h.
+offsets = {1: 44, 2: 56, 4: 8, 8: 20}
+for event in events:
+    ms, button, pressed = map(int, event.split())
+    for tick in range((ms - 1) // 10, ticks):
+        struct.pack_into("<i", inputs, tick * 72 + offsets[button], pressed)
+
+exporter = Path(sys.argv[1])
+schedule = exporter.parent / "controls.bin"
+schedule.write_bytes(inputs)
+subprocess.run([
+    exporter, assets / "A01.tmnftrack", assets / "A01.tmnfroute",
+    assets / "A01.tmnfvehicle", schedule, hashlib.sha256(challenge.read_bytes()).hexdigest(),
+    "a01", assets / "scene.json",
+], check=True)

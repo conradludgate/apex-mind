@@ -6,3 +6,11 @@ publish.workspace = true
 
 [dependencies]
 apex-inference = { path = "../inference" }
+
+[dev-dependencies]
+bytemuck = "1"
+png = "0.18"
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = { version = "31", default-features = false, features = ["std", "vulkan", "wgsl"] }
