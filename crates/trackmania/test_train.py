@@ -11,6 +11,7 @@ import internalise
 import influence
 import influence_report
 import planner
+import prediction
 import practice
 import practice_report
 import transformer
@@ -20,6 +21,29 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_forecast_uses_the_previous_decision_and_current_observation(self):
+        rng = np.random.default_rng(13)
+        images = rng.random((91, 2, 20, 40), dtype=np.float32)
+        head = rng.normal(0, .01, (211, 150)).astype(np.float32)
+        params = transformer.initialize(42)
+        signals = prediction.signals(params, head, images)
+        self.assertFalse(signals[:30].any())
+        images[1:60, 0] = 0
+        changed = prediction.signals(params, head, images)
+        np.testing.assert_allclose(changed[30:60, :4], signals[30:60, :4])
+        self.assertTrue(np.any(changed[60, :4] != signals[60, :4]))
+        np.testing.assert_allclose(changed[30, 4:54], changed[30, 4:54].clip(-1, 0))
+        images[61:] = 1
+        np.testing.assert_allclose(prediction.signals(params, head, images)[:61], changed[:61])
+
+    def test_forecast_interpolates_and_replaces_the_published_window(self):
+        x = np.eye(2)
+        head = np.zeros((2, 150))
+        head[0, 50:100] = 2
+        head[1, :50] = .25
+        result = prediction.forecast(x, head, 31)
+        np.testing.assert_allclose(result[[0, 10, 15, 25, 30], 0], [0, 2/3, 1, 1/3, .25])
+
     def test_direct_keyboard_future_window_and_partial_slot(self):
         keys = np.zeros((63, 4), np.float32)
         keys[:30] = 1

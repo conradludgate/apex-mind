@@ -1322,3 +1322,85 @@ over the teacher uncertain. Next, try extracting successful checkpoint
 approaches from incomplete practice attempts. Compare against whole laps
 at the same practice budget, keeping human demonstrations confined to
 System Two and evaluating steering and finishes separately.
+
+### Visual prediction and recovery
+
+System Two always proposes a manoeuvre once its first plan arrives.
+It also predicts how the road should look as that manoeuvre unfolds.
+System One can respond to a discrepancy on the next 20 ms decision
+tick while System Two is still preparing the next plan. It retains
+keyboard control and the 100 ms reaction delay.
+
+**Forecast.** Freeze the direct keyboard transformer. At time t, use
+its 60 planned key logits and three recent masks pooled to 10 × 5
+cells. Fit a linear ridge regression (penalty 5) to predict asphalt
+coverage in each cell at t + 600, 900 and 1,200 ms. Train on the 70
+human training laps and reflections. Clip predictions to [0, 1] and
+interpolate between adjacent predictions. At t + 600 ms publish both
+the keyboard plan and forecasts together. Replace them every 600 ms.
+The teacher sees only rendered history during driving. It has no access
+to the simulator or to the student's future actions.
+
+**Reaction.** Every 20 ms subtract expected coverage from the current
+pooled mask. Positive error means more visible road than anticipated.
+Feed the 50 signed differences alongside the four current planned key
+values (twice the probability minus one) into the CNN's strategy input.
+All other entries stay zero. Before the first publication the entire
+input is zero. The mirrored CNN pass has its own mirrored planner history.
+The signs and locations let the CNN distinguish a shift to the left
+from a shift to the right. It learns the response without named
+contingencies or hard-coded corrections.
+
+**Training.** Recompute the causal signals starting with empty memory
+at the first saved screen of each of the three successful teacher laps.
+Train a fresh CNN for 12 epochs with seed 42 using the same 7,221
+intentions and reflections. Mask only the error on 40% of examples
+so we can switch it off at evaluation while retaining the plan.
+The student's action labels come exclusively from successful practice.
+No explicit recovery targets or interventions are in its loss.
+
+**Forecast check.** On the 20 held-out human laps and their reflections,
+root mean square error in road coverage was 0.228, 0.262 and 0.277 at
+the three horizons. Repeating the most recent view gave 0.293, 0.335
+and 0.359. This measures prediction on demonstrations. During practice
+a mismatch can come from an unexpected slide, a different choice by
+System One or an inaccurate forecast.
+
+**Recovery test.** On each of 13 maps, take six random starts (63218).
+Run an undisturbed plan-only reference and two pairs of independent
+attempts from each start. Force left or right steering from 4,000 to
+4,240 ms, preserving the pedals. The override reaches the game 100 ms
+later. At 4,340 ms verify identical positions within each disturbed
+pair and enable error feedback for one member. Its first correction
+can take effect at 4,440 ms. Only the evaluator uses poses. Measure
+3D distance from the reference at matching times one and two seconds
+after release. Smaller distance means closer to the undisturbed path,
+which may itself be a poor line. This also counts speed changes.
+
+#### First prediction experiment
+
+| Mean distance from undisturbed run | Plan only | Plan and error |
+| --- | ---: | ---: |
+| After 1 s, 156 disturbances | 5.11 m | 5.23 m |
+| After 2 s, 156 disturbances | 10.39 m | 10.72 m |
+| After 2 s, 36 disturbances on A13–A15 | 3.65 m | 4.69 m |
+
+At two seconds feedback put the car at least a metre closer in 14
+cases and at least a metre farther away in 18. The other 124 changed
+by less than a metre. The median paired change was +0.001 m.
+
+For normal driving use the standard start plus three random starts per
+map (71328), with feedback either available from the first publication
+or always masked. Each mode finished 2/52, all on A03. The controller
+with feedback passed nine intermediate checkpoints versus ten with
+only the plan. It gained one finish and lost one. On the shared finish
+it took 37.96 s versus 50.37 s.
+
+We saw no consistent recovery benefit with one training seed and one
+disturbance time. The teacher's successful actions came from plans
+committed before the discrepancy appeared. Copying those actions gives
+the student little reason to change course when it sees an error.
+A next experiment could perturb teacher practice, keep segments where
+a subsequent correction restores progress, and test on different
+perturbation times. Keep failed recoveries for evaluation and compare
+against the same controller with its error input masked.

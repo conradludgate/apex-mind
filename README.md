@@ -543,3 +543,29 @@ Exclude trial zero from the fresh results. Use `--drive --direct a03` or
 `--drive --student a03` to run either checkpoint independently. Both
 `direct.json` and `student.json` live under `local/a01/`. See the
 [design and results](docs/design.md#internalising-successful-system-two-actions).
+
+### Test visual prediction error
+
+Start with the direct teacher, demonstration caches, successful collection
+and practice CSVs from the preceding experiment. The student is trained
+from scratch. Both modes load the same `predictive.json`, `forecast.json`
+and `direct.json`. Use `--drive --predictive a03 --watch` for the full
+controller or `--drive --plan-only a03 --watch` to mask the error signal.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+out=local/evaluation/prediction
+mkdir -p "$out"
+python3 crates/trackmania/prediction.py 48155 local/evaluation/intuition/practice
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for mode in plan-only predictive; do
+        target/release/examples/a01 --evaluate "$map" 3 71328 --"$mode" > "$out/$mode-$map.csv"
+    done
+    target/release/examples/a01 --recovery "$map" 6 63218 > "$out/recovery-$map.csv"
+done
+python3 crates/trackmania/prediction_report.py
+```
+
+The report checks paired starts and counts finishes separately from
+[recovery after forced steering](docs/design.md#visual-prediction-and-recovery).

@@ -100,7 +100,7 @@ def balanced_order(counts, rng):
 
 
 def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None,
-          vector_sampler=None):
+          vector_sampler=None, strategy_dropout=0.4):
     if vector_sampler is not None and (ids is None or learned or encoder is not None):
         raise ValueError("fixed embeddings require precomputed IDs and a frozen vocabulary")
     params = initialize(rng)
@@ -122,7 +122,7 @@ def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=
             goals = None
             if ids is not None or encoder is not None:
                 raw = ids[batch] if encoder is None else encoder.select(batch)
-                goals = np.where(dropout.random(len(batch)) < 0.4, 0, raw)
+                goals = np.where(dropout.random(len(batch)) < strategy_dropout, 0, raw)
             vectors = None
             if vector_sampler is not None:
                 vectors = vector_sampler(goals, dropout)

@@ -55,6 +55,9 @@ fn poses(scene: &Scene, times: &[usize]) -> RenderResult<Vec<(usize, [f32; 8])>>
 fn main() -> RenderResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
+    if args.first().is_some_and(|s| s == "--recovery") {
+        return live::recovery(&dir, &args[1..]);
+    }
     if args.first().is_some_and(|s| s == "--practice") {
         return live::practice(&dir, &args[1..]);
     }

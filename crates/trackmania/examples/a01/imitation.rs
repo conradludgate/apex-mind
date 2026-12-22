@@ -1,4 +1,5 @@
 //! Both ghost collection and live inference use the same pixel reduction.
+mod forecast;
 mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
@@ -315,6 +316,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    forecast: Option<forecast::Forecast>,
     strategies: Vec<[f32; 256]>,
     model: Model,
     planning: Planning<(usize, u8)>,
@@ -341,6 +343,7 @@ impl Cnn {
         };
         let file = match name {
             "adaptive" => "influence",
+            "plan-only" => "predictive",
             "selective" => "transformer",
             _ => name,
         };
@@ -406,6 +409,11 @@ impl Cnn {
             }
         }
         Ok(Self {
+            forecast: match name {
+                "predictive" => Some(forecast::Forecast::load(dir, 0)?),
+                "plan-only" => Some(forecast::Forecast::load(dir, usize::MAX)?),
+                _ => None,
+            },
             strategies,
             model,
             planning: Planning::default(),
@@ -417,6 +425,12 @@ impl Cnn {
             residual: 0.,
         })
     }
+    pub fn recovery(dir: &Path, enable_at: usize) -> RenderResult<Self> {
+        let mut cnn = Self::load(dir, "predictive", None, Influence::Embedding(100))?;
+        cnn.forecast.as_mut().unwrap().enable_at = enable_at;
+        Ok(cnn)
+    }
+
     pub fn practice(dir: &Path, policy: Policy) -> RenderResult<Self> {
         let mut model = Self::load(dir, "influence", None, Influence::Logits(100))?;
         model.policy = Some(policy);
@@ -457,7 +471,10 @@ impl Cnn {
             self.influence
         };
         let previous = self.history.front().unwrap_or(&now);
-        let logits = if slot == 0 {
+        let logits = if let Some(forecast) = &mut self.forecast {
+            self.model
+                .predict(&now, previous, &forecast.signal(ms, &now, false))
+        } else if slot == 0 {
             self.model.predict(&now, previous, &self.strategies[0])
         } else {
             self.model
@@ -474,11 +491,13 @@ impl Cnn {
                 }
                 frame
             };
-            let mirror = self.model.predict(
-                &flip(&now),
-                &flip(previous),
-                &self.strategies[Goal::SLOTS[slot].mirrored() as usize],
-            );
+            let flipped = flip(&now);
+            let strategy = if let Some(forecast) = &mut self.forecast {
+                forecast.signal(ms, &flipped, true)
+            } else {
+                self.strategies[Goal::SLOTS[slot].mirrored() as usize]
+            };
+            let mirror = self.model.predict(&flipped, &flip(previous), &strategy);
             std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5)
         };
         if self.history.len() == 5 {

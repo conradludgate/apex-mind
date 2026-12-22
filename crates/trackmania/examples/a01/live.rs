@@ -82,6 +82,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "selective"
                 | "direct"
                 | "student"
+                | "predictive"
+                | "plan-only"
                 | "adaptive"
                 | "influence"
         ) || vocabulary_size(name).is_some())
@@ -132,7 +134,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -263,13 +265,15 @@ fn start(seed: &mut u64) -> (f32, f32) {
     (1.5 * unit() - 0.75, 5. * unit())
 }
 
+mod recovery;
+pub use recovery::recovery;
 mod practice;
 pub use practice::practice;
 
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -425,26 +429,50 @@ fn observe(states: &mut impl Read) -> RenderResult<([f32; 8], [u32; 3])> {
 }
 
 fn run(
+    actions: impl Write,
+    states: impl Read,
+    render: impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
+    trace: Option<fs::File>,
+    record: impl Fn(usize, &[f32; 8], &[u8]) -> RenderResult<()>,
+    decide: impl FnMut(usize, &[u8]) -> u8,
+) -> RenderResult<[u32; 3]> {
+    let recording = trace.is_some();
+    run_until(
+        actions,
+        states,
+        render,
+        trace,
+        |ms, pose, pixels| {
+            if recording {
+                record(ms, pose, pixels)?;
+            }
+            Ok(())
+        },
+        decide,
+        60000,
+    )
+}
+
+fn run_until(
     mut actions: impl Write,
     mut states: impl Read,
     render: impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
     mut trace: Option<fs::File>,
     record: impl Fn(usize, &[f32; 8], &[u8]) -> RenderResult<()>,
     mut decide: impl FnMut(usize, &[u8]) -> u8,
+    limit_ms: usize,
 ) -> RenderResult<[u32; 3]> {
     let mut keyboard = Keyboard::default();
     let mut intended = 0;
-    for tick in 0..=60000 / TICK_MS {
+    for tick in 0..=limit_ms / TICK_MS {
         let (pose, splits) = observe(&mut states)?;
         let ms = tick * TICK_MS;
-        if splits[2] != 0 || ms >= 60000 {
+        if splits[2] != 0 || ms >= limit_ms {
             return Ok(splits);
         }
         if tick % FRAME_TICKS == 0 {
             let pixels = render(&pose)?;
-            if trace.is_some() {
-                record(ms, &pose, &pixels)?;
-            }
+            record(ms, &pose, &pixels)?;
             intended = decide(ms, &pixels);
         }
         let held = keyboard.step(tick, intended);
