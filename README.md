@@ -177,10 +177,10 @@ The campaign-only model and recordings use separate paths.
 ## Test starts, cameras and unseen tracks
 
 Use the A01 Exchange model above. Rebuild the native helper with
-`./crates/trackmania/smoke/run.sh --live` for A01 alone. To include A02 through
-A05, use `--transfer` instead. It needs the A01 fixtures, the original game
+`./crates/trackmania/smoke/run.sh --live` for A01 alone. For all 13 verified campaign
+maps, use `--transfer` instead. It needs the A01 fixtures, the original game
 packs, .NET 10 SDK, and Python with pygbx and python-lzo. The build restores
-the pinned GBX helper, prepares the four extra maps and verifies the twenty
+the pinned GBX helper, prepares the twelve extra maps and verifies all 52
 campaign ghosts. See [fixture limitations](crates/trackmania/smoke/A01.md#transfer-fixtures).
 
 ```sh
@@ -214,7 +214,7 @@ Use `--record` instead to save the policy frames in `local/a03/tmx-drive/`.
 
 ## Train on A01–A03 and test on A04–A05
 
-Prepare the five scenes and live helper with `--transfer` above. Use the
+Prepare the campaign scenes and live helper with `--transfer` above. Use the
 same replay parser dependencies as for A01. The manifests include keyboard
 runs from [A02](https://tmnf.exchange/trackshow/2236) and
 [A03](https://tmnf.exchange/trackshow/2239) on TMNF Exchange.
@@ -244,3 +244,28 @@ shallower or steeper pitch. For a spectator recording run
 `target/release/examples/a01 --drive --multi a05 --watch`. The policy
 keeps its usual elevated view. See the [experiment](docs/design.md#three-map-imitation)
 for how starts are selected and held-out maps are evaluated.
+
+## Train a smaller sample across ten maps
+
+Use the same `--transfer` build. This experiment needs only the bundled
+keyboard ghosts. The [manifest](crates/trackmania/smoke/campaign.txt)
+lists the map, challenge type, number of intermediate checkpoints, split
+and challenge SHA-256. The exporter rejects test maps for training.
+
+```sh
+cargo build --locked --release --example a01
+for map in $(awk '$4 == "train" {print $1}' crates/trackmania/smoke/campaign.txt); do
+    target/release/examples/a01 --dataset --pool "$map"
+done
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 crates/trackmania/train.py --pool
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    target/release/examples/a01 --evaluate "$map" 4 2026 --pool
+done
+```
+
+Each map gets three training runs, one per pitch, and one validation run.
+The trainer samples equal frame counts per map each epoch. The samples
+and checkpoints use separate `pool/` directories and the shared model is
+`local/a01/pool.json`. Use `--drive --pool a13 --watch` for a chase recording.
+Replace `--pool` with `--multi` in evaluation to compare the three-map model
+on identical starts. See the [results](docs/design.md#balanced-campaign-experiment).

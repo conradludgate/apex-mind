@@ -55,15 +55,29 @@ def gradients(params, x, y):
             hidden.T @ error, error.sum(0)]
 
 
-def train(images, y, rng, epochs):
+def balanced_order(counts, rng):
+    """Draw the shortest map's frame count from each map, then include mirrors."""
+    size = min(counts)
+    if size < 1:
+        raise ValueError("empty training map")
+    offset = 0
+    groups = []
+    for count in counts:
+        groups.append(offset + rng.choice(count, size, replace=False))
+        offset += count
+    frames = np.concatenate(groups)
+    return rng.permutation(np.concatenate([frames, frames + offset]))
+
+
+def train(images, y, rng, epochs, counts=None):
     params = initialize(rng)
     # Adam moments per weight.
     first = [np.zeros_like(p) for p in params]
     second = [np.zeros_like(p) for p in params]
     step = 0
     for epoch in range(1, epochs + 1):
-        order = rng.permutation(len(images))
-        for start in range(0, len(images), 128):
+        order = rng.permutation(len(images)) if counts is None else balanced_order(counts, rng)
+        for start in range(0, len(order), 128):
             step += 1
             batch = order[start:start + 128]
             grads = gradients(params, patches(images[batch]), y[batch])
@@ -116,6 +130,18 @@ def multi_split():
     return training, validation
 
 
+def pool_split():
+    manifest = Path(__file__).with_name("smoke") / "campaign.txt"
+    training, validation = [], []
+    for row in manifest.read_text().splitlines():
+        name, _, _, split_name, _ = row.split()
+        if split_name == "train":
+            cache = ROOT.parent / name / "pool"
+            training.extend(cache / f"ghost-{i}.samples" for i in (0, 1, 3))
+            validation.append(cache / "ghost-2.samples")
+    return training, validation
+
+
 def load(paths):
     images, keys = zip(*(lap(path) for path in paths))
     return np.concatenate(images), np.concatenate(keys)
@@ -134,22 +160,35 @@ def save(path, params, images, steering_gain):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--pool", action="store_true", help="balance campaign maps by frame count")
     source.add_argument("--multi", action="store_true", help="use augmented A01–A03 samples")
     source.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--steering-gain", type=float, help="scale digital steering demand")
     args = parser.parse_args()
-    expanded = args.tmx or args.multi
+    expanded = args.tmx or args.multi or args.pool
     epochs = args.epochs if args.epochs is not None else (6 if expanded else 12)
     if epochs < 1:
         parser.error("epochs must be positive")
     gain = args.steering_gain if args.steering_gain is not None else (1.5 if expanded else 1.0)
     if not np.isfinite(gain) or gain <= 0:
         parser.error("steering gain must be positive and finite")
-    manifest = Path(__file__).with_name("smoke") / "a01-tmx.txt"
-    exchange = [int(line.split()[0]) for line in manifest.read_text().splitlines()] if args.tmx else []
-    training, held_out = multi_split() if args.multi else split(exchange)
-    model = "multi" if args.multi else "tmx" if args.tmx else "cnn"
+    counts = None
+    if args.pool:
+        model = "pool"
+        training, held_out = pool_split()
+        # load() concatenates whole laps in map order, before mirroring.
+        counts = [sum(p.stat().st_size // 801 for p in training if p.parent == ref.parent)
+                  for ref in held_out]
+        print(f"Sampling {min(counts)} frames per map per epoch before mirroring")
+    elif args.multi:
+        model = "multi"
+        training, held_out = multi_split()
+    else:
+        model = "tmx" if args.tmx else "cnn"
+        manifest = Path(__file__).with_name("smoke") / "a01-tmx.txt"
+        exchange = [int(line.split()[0]) for line in manifest.read_text().splitlines()] if args.tmx else []
+        training, held_out = split(exchange)
     images, keys = load(training)
     validation, labels = load(held_out)
     print(f"Training on {len(training)} laps, validating on {len(held_out)}")
@@ -157,7 +196,7 @@ def main():
     report("constant on validation", np.log(prior / (1 - prior)), labels)
     x = np.concatenate([images, images[:, :, :, ::-1]])
     y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
-    for epoch, params in train(x, y, np.random.default_rng(42), epochs):
+    for epoch, params in train(x, y, np.random.default_rng(42), epochs, counts):
         report(f"validation epoch {epoch}", predict(params, validation), labels)
         if expanded:
             save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain)

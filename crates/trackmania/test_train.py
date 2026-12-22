@@ -34,6 +34,29 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual([p for p in validation if p.parent == cache], expected)
             self.assertEqual(sum(p.parent == cache for p in all_paths), len(rows) + 4)
 
+    def test_pool_has_disjoint_maps_and_whole_validation_laps(self):
+        training, validation = train.pool_split()
+        maps = {f"a{i:02}" for i in range(1, 13)} - {"a08", "a09"}
+        self.assertEqual({p.parent.parent.name for p in training}, maps)
+        self.assertEqual(len(training), 3 * len(maps))
+        self.assertEqual(len(validation), len(maps))
+        for name in maps:
+            cache = train.ROOT.parent / name / "pool"
+            self.assertIn(cache / "ghost-2.samples", validation)
+            self.assertEqual([p for p in training if p.parent == cache],
+                             [cache / f"ghost-{i}.samples" for i in (0, 1, 3)])
+
+    def test_pool_balances_before_mirroring_and_resamples(self):
+        rng = np.random.default_rng(7)
+        order = train.balanced_order([8, 4, 20], rng)
+        originals = sorted(order[order < 32])
+        self.assertEqual(len(set(originals)), 12)
+        self.assertEqual(originals, sorted(order[order >= 32] - 32))
+        np.testing.assert_array_equal(np.histogram(originals, bins=[0, 8, 12, 32])[0], [4, 4, 4])
+        self.assertFalse(np.array_equal(sorted(order), sorted(train.balanced_order([8, 4, 20], rng))))
+        with self.assertRaises(ValueError):
+            train.balanced_order([1, 0], rng)
+
     def test_history_resets_between_laps(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []

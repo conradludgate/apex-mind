@@ -292,6 +292,31 @@ cannot be expected to interpret a nonzero plan.
    with the same practice budget. Check for regressions on unfamiliar tracks
    and with delayed, absent or stale plans.
 
+### Line choice and drift execution
+
+System Two chooses an approach line, apex and exit target from practice.
+It can request a grip turn or a drift and identify a window for initiating
+the manoeuvre relative to a visible landmark. Publish the request early
+enough for planning lag and the 100 ms motor delay. A request can span
+many control frames. It expires if the landmark has passed or the approach
+has changed too much.
+
+System One tracks the requested line and handles the exact steering,
+brake tap, countersteer and release. It should abort a drift when the
+entry is unsafe, avoid contact and recover towards a stable exit. With
+no applicable request it should choose a conservative line. This division
+keeps short corrections local even when a revised strategy is pending.
+
+Before training the planner, collect paired approaches to the same bend
+with different intended lines and turn styles. Label the intent separately
+from the observed outcome. A brake tap during a turn alone cannot establish
+that the car drifted. Review sustained sideways motion and exit control.
+Train the strategy input on these examples alongside neutral recovery runs.
+Compare matched starts with different requests, measuring contact, exit
+speed, line adherence and successful recovery. Check expired requests too.
+Only then train System Two through normal practice with the same delayed
+player history, without simulator queries or access to evaluator telemetry.
+
 ### A01 imitation experiment
 
 Use the same elevated camera as the scripted controller. Replay each ghost
@@ -453,3 +478,40 @@ the A04 platform and ran into a barrier on A05. On familiar tracks, A02
 and A03 finish rates improved while A01 fell from five finishes to one.
 The data mix and augmentations changed together, so these runs cannot
 isolate their individual effects.
+
+### Balanced campaign experiment
+
+Use A01–A07 and A10–A12 for training. Reserve A13–A15 for evaluation.
+The [fixture guide](../crates/trackmania/smoke/A01.md#transfer-fixtures)
+explains why A08 and A09 are excluded. Use only the four bundled keyboard
+ghosts per map. Reserve ghost 2 for validation. Rotate the three pitches
+among the other ghosts so each map contributes one lap at each pitch.
+Keep the same start perturbation and finish check as in the three-map
+experiment. Seven of 30 training laps retained a perturbed start.
+
+Build visual history before sampling. Each epoch, sample 1,082 frames
+without replacement per map, the size of the smallest training set (A04).
+Include their mirrors and shuffle. Train for six epochs from scratch.
+This gives every track equal weight while limiting reuse on longer maps.
+Keep the 100 ms reaction delay, neutral strategy and steering gain 1.5.
+
+Compare the two frozen models on the middle view using the standard start
+and four random starts per map (seed 2026). Use the same held-out campaign
+ghosts on the ten training tracks for both offline scores.
+
+| Model | Exact keys | Exact on turns | Finishes on pool maps | Finishes on A13–A15 |
+| --- | ---: | ---: | ---: | ---: |
+| Three-map | 62.5% | 19.8% | 8/50 | 0/15 |
+| Ten-map | 64.1% | 19.2% | 1/50 | 1/15 |
+
+On Radeon 890M the ten-map model finished A03 once in 22.870 s and A13
+from the standard start in 54.130 s. It reached A13's checkpoint four
+times. The three-map model finished A01 twice, A03 five times and A10
+once. A single A13 finish is weak evidence of transfer. The reduced
+training budget, removal of Exchange laps and change of tracks all affect
+this comparison. Keep the three-map checkpoint as a baseline.
+
+Only 384 of 33,325 original training frames combined braking and steering.
+These are candidates for review, not verified drift labels. Collect
+controlled entries, recoveries and exits before testing drift requests
+from System Two.

@@ -28,17 +28,29 @@ struct Scenery {
     track: Track,
 }
 
+fn campaign(name: &str) -> Option<(usize, bool)> {
+    include_str!("../../smoke/campaign.txt")
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            if fields.next()? != name {
+                return None;
+            }
+            let checkpoints = fields.nth(1)?.parse().ok()?;
+            Some((checkpoints, fields.next()? == "train"))
+        })
+}
+
 pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     let (name, rest) = match args.split_first() {
         Some((flag, rest)) if flag == "--cnn" => (Some("cnn"), rest),
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
         Some((flag, rest)) if flag == "--multi" => (Some("multi"), rest),
+        Some((flag, rest)) if flag == "--pool" => (Some("pool"), rest),
         _ => (None, args),
     };
     let (map, rest) = match rest.split_first() {
-        Some((flag, rest)) if matches!(flag.as_str(), "a02" | "a03" | "a04" | "a05") => {
-            (flag.as_str(), rest)
-        }
+        Some((flag, rest)) if campaign(flag).is_some() => (flag.as_str(), rest),
         _ => ("a01", rest),
     };
     let assets = dir.join("..").join(map);
@@ -48,7 +60,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi] [a02..a05] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool] [MAP] [--record | --watch]"
                     .into(),
             );
         }
@@ -97,10 +109,11 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
             },
         )
     })?;
-    if matches!(map, "a01" | "a05") {
+    let (checkpoints, _) = campaign(map).ok_or("invalid map")?;
+    if checkpoints == 2 {
         println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
-    } else if map == "a04" {
-        println!("A04 finish (ms, zero if missed) {}", splits[2]);
+    } else if checkpoints == 0 {
+        println!("{map} finish (ms, zero if missed) {}", splits[2]);
     } else {
         println!(
             "{map} checkpoint and finish (ms, zero if missed) [{}, {}]",
@@ -127,11 +140,13 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi] [--chase | --low | --high]".into(),
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool] [--chase | --low | --high]"
+                .into(),
         );
     };
     let (model_path, options) = match options {
         [flag, rest @ ..] if flag == "--multi" => ("multi.json", rest),
+        [flag, rest @ ..] if flag == "--pool" => ("pool.json", rest),
         _ => ("tmx.json", options),
     };
     let (camera, pitch) = match options {
@@ -141,9 +156,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         [s] if s == "--high" => ("high", 0.04),
         _ => return Err("invalid camera".into()),
     };
-    if !matches!(map.as_str(), "a01" | "a02" | "a03" | "a04" | "a05") {
-        return Err("invalid map or camera".into());
-    }
+    let (checkpoints, _) = campaign(map).ok_or("invalid map")?;
     let count = count.parse::<u32>()?;
     let mut seed = seed.parse::<u64>()?;
     let vertices = geometry(&dir.join("..").join(map))?;
@@ -170,12 +183,12 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                 )
             },
         )?;
-        let first = if map == "a04" {
+        let first = if checkpoints == 0 {
             String::new()
         } else {
             first.to_string()
         };
-        let cp2 = if matches!(map.as_str(), "a01" | "a05") {
+        let cp2 = if checkpoints == 2 {
             second.to_string()
         } else {
             String::new()
@@ -279,6 +292,7 @@ fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
     };
     let header = lines.next().ok_or("empty ghost")?;
     let expected = match header.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [finish] => [0, 0, finish.parse()?],
         [cp, finish] => [cp.parse()?, 0, finish.parse()?],
         _ => triple(header)?,
     };
@@ -345,29 +359,34 @@ fn samples(
     Ok(data)
 }
 
-pub fn multi(dir: &Path, map: &str) -> RenderResult<()> {
-    let mut seed = match map {
-        "a01" => 101,
-        "a02" => 102,
-        "a03" => 103,
-        _ => return Err("training maps are a01, a02 and a03".into()),
+pub fn multi(dir: &Path, map: &str, pool: bool) -> RenderResult<()> {
+    if !matches!(campaign(map), Some((_, true))) {
+        return Err("expected a training map".into());
+    }
+    let mut seed = 100 + map[1..].parse::<u64>()?;
+    let manifest = if pool {
+        String::new()
+    } else if matches!(map, "a01" | "a02" | "a03") {
+        fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("smoke/{map}-tmx.txt")),
+        )?
+    } else {
+        return Err("Exchange training maps are a01, a02 and a03".into());
     };
     let assets = dir.join("..").join(map);
-    let output = assets.join("multi");
+    let output = assets.join(if pool { "pool" } else { "multi" });
     fs::create_dir_all(&output)?;
     let vertices = geometry(&assets)?;
     let views = [-0.04, 0., 0.04]
         .map(|pitch| super::camera_renderer(&vertices, true, pitch))
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
-    let manifest = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("smoke/{map}-tmx.txt")),
-    )?;
     let ghosts = (0..4).map(|i| (format!("ghost-{i}"), i == 2));
     let exchange = manifest.lines().enumerate().map(|(i, line)| {
         let (id, _) = line.split_once(' ').expect("replay id and time");
         (format!("tmx/{id}"), i % 5 == 2)
     });
+    let mut camera_index = seed as usize % 3;
     for (name, held_out) in ghosts.chain(exchange) {
         let (expected, keys) = ghost(&fs::read_to_string(assets.join(format!("{name}.txt")))?)?;
         let (mut frames, actual) = replay(dir, map, &keys, (0., 0.))?;
@@ -379,7 +398,13 @@ pub fn multi(dir: &Path, map: &str) -> RenderResult<()> {
         let mut view = 1;
         if !held_out {
             let (x, v) = start(&mut seed);
-            view = ((seed >> 32) % 3) as usize;
+            // Cover all three pitches even with just three training ghosts.
+            view = if pool {
+                camera_index = (camera_index + 1) % 3;
+                camera_index
+            } else {
+                ((seed >> 32) % 3) as usize
+            };
             let attempt = (x * 0.4, v * 0.1);
             // Allow a slightly later finish with the last keys held. The
             // labels below still stop at the end of the original recording.
@@ -424,6 +449,20 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn campaign_separates_test_maps_and_parses_finish_only_ghosts() {
+        assert_eq!(campaign("a06"), Some((2, true)));
+        assert_eq!(campaign("a10"), Some((0, true)));
+        assert_eq!(ghost("120").unwrap().0, [0, 0, 120]);
+        for map in ["a13", "a14", "a15"] {
+            assert_eq!(campaign(map), Some((1, false)));
+            assert!(multi(Path::new("."), map, true).is_err());
+        }
+        for map in ["a08", "a09", "../a01"] {
+            assert!(campaign(map).is_none());
+        }
+    }
+
     #[test]
     fn starts_are_seeded_and_inside_the_start_lane() {
         let mut a = 42;

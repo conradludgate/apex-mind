@@ -60,9 +60,9 @@ fn main() -> RenderResult<()> {
     }
     if let [command, mode, map] = args.as_slice()
         && command == "--dataset"
-        && mode == "--multi"
+        && matches!(mode.as_str(), "--multi" | "--pool")
     {
-        return live::multi(&dir, map);
+        return live::multi(&dir, map, mode == "--pool");
     }
     if args == ["--dataset"] {
         let names = (0..4).map(|i| format!("ghost-{i}")).collect::<Vec<_>>();
