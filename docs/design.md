@@ -134,6 +134,42 @@ apex unreachable, it can abandon the line and stabilise the car. A late plan for
 that turn must never steer the car back towards it. The next useful revision
 might instead aim to reach the following checkpoint from a slower exit.
 
+## Future experiment — a read-only interpreter
+
+An optional interpreter could describe System Two's published strategy in
+English while watching a replay. Its subject is the message received by
+System One. A message may predict an action without revealing why the
+planner chose it. The commentary should distinguish those claims.
+
+Give the interpreter an asynchronous copy of the published vector, its
+revision, availability time and model version. Align commentary to the
+instant the revision became available during play. A slow interpreter
+can skip updates or process the log after the run. It cannot block the
+motor queue, send instructions back, adjust rewards or propagate gradients
+into either driving model. Keep the driving loop identical with logging off.
+
+Start by freezing a matched planner and driver. Train small probes to
+predict observable effects such as steering direction, braking duration
+and change in speed. Collect paired trials from the same start and player
+history, varying only the strategy at a chosen decision. Compare each
+request with neutral across several approaches. A grounded description
+might read “This request usually increases braking during a right turn.”
+A claim about avoiding a specific barrier would require independent
+evidence. Report uncertainty when the effect varies or evidence is sparse.
+
+Use measured effects to generate initial template captions. Later, train
+an adapter to project the vector into a short sequence of input embeddings
+for a frozen language model. Compare a strategy-only interpreter with one
+that also receives player-visible history up to publication. Future outcomes
+can supervise training offline. Keep them out of the input at inference.
+
+Evaluate on held-out tracks and approach states. Swap strategies under
+fixed observations, mask or shuffle the vector, and compare the commentary
+with actual changes in control and trajectory. Require improvements over
+a vision-only baseline and check calibration on cases with no measurable
+effect. Revalidate whenever the driving models change, since their shared
+representation can change too.
+
 ## Imperfect perception and execution
 
 Start with small perturbations during both training and evaluation. Keep a
