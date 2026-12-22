@@ -26,8 +26,13 @@ fn separation(reference: &[[f32; 3]; 3], poses: &[[f32; 3]; 3]) -> [f32; 3] {
 }
 
 pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
-    let [map, count, seed] = args else {
-        return Err("usage: a01 --recovery MAP COUNT SEED".into());
+    let [map, count, seed, options @ ..] = args else {
+        return Err("usage: a01 --recovery MAP COUNT SEED [--frequency-N]".into());
+    };
+    let model = match super::model_option(options) {
+        (None, []) => "predictive",
+        (Some(name), []) if crate::imitation::frequency(name).is_some() => name,
+        _ => return Err("expected --frequency-2, -5, -10, -20 or -50".into()),
     };
     campaign(map).ok_or("invalid map")?;
     let mut seed = seed.parse()?;
@@ -39,7 +44,7 @@ pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     for trial in 1..=count.parse::<usize>()? {
         let (x, v) = start(&mut seed);
         let attempt = |direction, enable_at| -> RenderResult<[[f32; 3]; 3]> {
-            let mut driver = Cnn::recovery(dir, enable_at)?;
+            let mut driver = Cnn::recovery(dir, model, enable_at)?;
             let poses = Cell::new([[f32::NAN; 3]; 3]);
             simulate(
                 dir,

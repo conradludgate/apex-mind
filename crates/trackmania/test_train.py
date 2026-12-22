@@ -7,6 +7,8 @@ import numpy as np
 
 import train
 import direct
+import frequency
+import frequency_report
 import internalise
 import influence
 import influence_report
@@ -21,6 +23,56 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_frequency_report_rejects_unmatched_interventions(self):
+        rows = [dict(map="a03", trial=str(i), steering=side,
+                     lateral_m="0.3", forward_mps="2.0")
+                for i in range(1, 4) for side in ("left", "right")]
+        self.assertEqual(len(frequency_report.checked(rows, "a03", "recovery")), 6)
+        with self.assertRaises(ValueError):
+            frequency_report.checked(rows[:-1], "a03", "recovery")
+        rows[1]["lateral_m"] = "0.4"
+        with self.assertRaises(ValueError):
+            frequency_report.checked(rows, "a03", "recovery")
+
+    def test_frequency_off_grid_launch_observes_past_and_targets_future(self):
+        times = frequency.launches(36, 50)
+        np.testing.assert_array_equal(times, [0, 50, 100])
+        images = np.arange(36).reshape(-1, 1, 1, 1)
+        np.testing.assert_array_equal(frequency.snapshots(images, times)[:, :, 0, 0],
+                                      [[0, 0, 0], [2, 0, 0], [5, 0, 0]])
+        keys = np.zeros((36, 4), np.float32)
+        keys[33, 2] = 1
+        y, counts = frequency.windows(keys, times)
+        self.assertEqual(y[1, 2], .5)
+        np.testing.assert_array_equal(counts.sum(1), [24, 12, 4])
+        self.assertFalse(counts[:, 60:].any())
+
+    def test_overlapping_windows_match_legacy_at_600_ms(self):
+        keys = np.random.default_rng(13).integers(2, size=(127, 4))
+        expected = direct.targets(keys)
+        actual = frequency.windows(keys, frequency.launches(len(keys), 600))
+        for old, new in zip(expected, actual):
+            np.testing.assert_array_equal(old, new)
+
+    def test_each_forecast_uses_the_most_recent_published_plan(self):
+        for hz in frequency.RATES:
+            period = 1000 // hz
+            frames = 110
+            times = frequency.launches(frames, period)
+            x = times[:, None] / 2000
+            result = prediction.forecast(x, np.ones((1, 150)), frames - 30, period)
+            expected = (np.arange(frames - 30) * 20 // period) * period / 2000
+            np.testing.assert_allclose(result[:, 0], expected)
+
+    def test_memory_blocks_are_independent(self):
+        params = transformer.initialize(42)
+        screens = np.random.default_rng(13).normal(size=(15, 2400)).astype(np.float32)
+        before = frequency.forward(params, screens, 500)
+        screens[:12] = 0
+        after = frequency.forward(params, screens, 500)
+        np.testing.assert_array_equal(before[12:], after[12:])
+        self.assertFalse(np.array_equal(before[:12], after[:12]))
+
     def test_forecast_uses_the_previous_decision_and_current_observation(self):
         rng = np.random.default_rng(13)
         images = rng.random((91, 2, 20, 40), dtype=np.float32)

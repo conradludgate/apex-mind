@@ -48,11 +48,11 @@ def merge(x):
     return x.transpose(0, 2, 1, 3).reshape(x.shape[0], x.shape[2], 64)
 
 
-def forward(params, screens):
+def forward(params, screens, age_scale=1.):
     length = screens.shape[1]
     index = np.arange(length, dtype=np.float32)
     age = index[:, None] - index[None, :]
-    bias = np.where(age < 0, -np.inf, -SLOPES[:, None, None] * age)
+    bias = np.where(age < 0, -np.inf, -SLOPES[:, None, None] * age * age_scale)
     x = screens @ params[0]
     cache = []
     for i in (1, 5):

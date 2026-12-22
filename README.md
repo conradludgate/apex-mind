@@ -569,3 +569,29 @@ python3 crates/trackmania/prediction_report.py
 
 The report checks paired starts and counts finishes separately from
 [recovery after forced steering](docs/design.md#visual-prediction-and-recovery).
+
+### Sweep planner frequency at 600 ms latency
+
+Reuse the original `direct.json`, practice collection and caches from
+the visual prediction experiment. Each rate writes separate checkpoints
+under `local/a01/frequency-N/`. The report reads those checkpoints,
+held-out demonstrations and matched CSVs.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+out=local/evaluation/frequency
+mkdir -p "$out"
+for hz in 2 5 10 20 50; do
+    python3 crates/trackmania/prediction.py 48155 local/evaluation/intuition/practice --hz "$hz"
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 2 71328 --frequency-"$hz" > "$out/evaluate-$hz-$map.csv"
+        target/release/examples/a01 --recovery "$map" 3 63218 --frequency-"$hz" > "$out/recovery-$hz-$map.csv"
+    done
+    target/release/examples/a01 --evaluate a03 10 66391 --frequency-"$hz" > "$out/extra-$hz-a03.csv"
+done
+python3 crates/trackmania/frequency_report.py
+```
+
+Use `target/release/examples/a01 --drive --frequency-20 a03 --watch`
+to record a drive. See [planner timing and results](docs/design.md#planner-frequency-at-fixed-latency).

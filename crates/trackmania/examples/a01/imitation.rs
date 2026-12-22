@@ -328,6 +328,17 @@ pub struct Cnn {
     residual: f32,
 }
 
+pub fn frequency(name: &str) -> Option<usize> {
+    match name {
+        "frequency-2" => Some(2),
+        "frequency-5" => Some(5),
+        "frequency-10" => Some(10),
+        "frequency-20" => Some(20),
+        "frequency-50" => Some(50),
+        _ => None,
+    }
+}
+
 impl Cnn {
     pub fn load(
         dir: &Path,
@@ -335,6 +346,13 @@ impl Cnn {
         size: Option<usize>,
         influence: Influence,
     ) -> RenderResult<Self> {
+        let folder;
+        let (dir, name, period) = if let Some(hz) = frequency(name) {
+            folder = dir.join(name);
+            (folder.as_path(), "predictive", 1000 / hz)
+        } else {
+            (dir, name, 600)
+        };
         let selective = name == "selective";
         let policy = if name == "adaptive" {
             Some(Policy::parse(&fs::read(dir.join("adaptive.json"))?)?)
@@ -410,8 +428,8 @@ impl Cnn {
         }
         Ok(Self {
             forecast: match name {
-                "predictive" => Some(forecast::Forecast::load(dir, 0)?),
-                "plan-only" => Some(forecast::Forecast::load(dir, usize::MAX)?),
+                "predictive" => Some(forecast::Forecast::load(dir, 0, period)?),
+                "plan-only" => Some(forecast::Forecast::load(dir, usize::MAX, period)?),
                 _ => None,
             },
             strategies,
@@ -425,8 +443,8 @@ impl Cnn {
             residual: 0.,
         })
     }
-    pub fn recovery(dir: &Path, enable_at: usize) -> RenderResult<Self> {
-        let mut cnn = Self::load(dir, "predictive", None, Influence::Embedding(100))?;
+    pub fn recovery(dir: &Path, name: &str, enable_at: usize) -> RenderResult<Self> {
+        let mut cnn = Self::load(dir, name, None, Influence::Embedding(100))?;
         cnn.forecast.as_mut().unwrap().enable_at = enable_at;
         Ok(cnn)
     }

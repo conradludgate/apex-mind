@@ -52,7 +52,7 @@ fn softmax(x: &mut [f32]) {
     }
 }
 
-fn attend(qkv: &[f32; 192], history: &mut Vec<[f32; 128]>) -> [f32; 64] {
+fn attend(qkv: &[f32; 192], history: &mut Vec<[f32; 128]>, age_scale: f32) -> [f32; 64] {
     history.push(qkv[64..].try_into().unwrap());
     let mut context = [0.; 64];
     for (head, slope) in [0.02, 0.08, 0.25, 1.].into_iter().enumerate() {
@@ -63,7 +63,7 @@ fn attend(qkv: &[f32; 192], history: &mut Vec<[f32; 128]>) -> [f32; 64] {
             .enumerate()
             .map(|(age, kv)| {
                 let dot: f32 = (start..start + 16).map(|j| qkv[j] * kv[j]).sum();
-                dot / 4. - slope * age as f32
+                dot / 4. - slope * age as f32 * age_scale
             })
             .collect();
         softmax(&mut scores);
@@ -78,11 +78,20 @@ fn attend(qkv: &[f32; 192], history: &mut Vec<[f32; 128]>) -> [f32; 64] {
 
 impl Transformer {
     pub(super) fn forward(&self, memory: &mut Memory, input: &[f32]) -> [f32; 64] {
+        self.timed_forward(memory, input, 1.)
+    }
+
+    pub(super) fn timed_forward(
+        &self,
+        memory: &mut Memory,
+        input: &[f32],
+        age_scale: f32,
+    ) -> [f32; 64] {
         let mut x = project::<64>(input, &self.weights[0]);
         for (layer, history) in memory.layers.iter_mut().enumerate() {
             let i = 1 + layer * 4;
             let qkv = project(&norm(&x), &self.weights[i]);
-            let context = attend(&qkv, history);
+            let context = attend(&qkv, history, age_scale);
             x = super::linear(&context, &self.weights[i + 1], &x);
             let hidden = project::<128>(&norm(&x), &self.weights[i + 2]).map(|v| v.max(0.));
             x = super::linear(&hidden, &self.weights[i + 3], &x);
@@ -119,6 +128,10 @@ impl Transformer {
     }
 
     pub(super) fn validate(&self, direct: bool) -> RenderResult<()> {
+        self.validate_timing(direct, 1.)
+    }
+
+    pub(super) fn validate_timing(&self, direct: bool, age_scale: f32) -> RenderResult<()> {
         if self.weights.each_ref().map(Vec::len) != SIZES
             || self.gate.len() != if direct { 0 } else { 193 }
             || self.check.len() != 5 * 2400
@@ -131,7 +144,7 @@ impl Transformer {
         for (i, screen) in self.check.as_chunks::<2400>().0.iter().enumerate() {
             let input: Vec<_> = screen.iter().map(|&v| v as f32 / 64.).collect();
             let logits = if direct {
-                self.forward(&mut memory, &input)
+                self.timed_forward(&mut memory, &input, age_scale)
             } else {
                 let (logits, _, gain) = self.step(&mut memory, &input);
                 if !gain.is_finite() || (gain - self.gains[i]).abs() > 0.001 {
@@ -160,12 +173,12 @@ mod tests {
         let mut history = Vec::new();
         let mut qkv = [0.; 192];
         qkv[128..].fill(1.);
-        assert_eq!(attend(&qkv, &mut history), [1.; 64]);
+        assert_eq!(attend(&qkv, &mut history, 1.), [1.; 64]);
         qkv.fill(0.);
-        let context = attend(&qkv, &mut history);
+        let context = attend(&qkv, &mut history, 1.);
         assert!((context[0] - 1. / (1. + 0.02_f32.exp())).abs() < 1e-6);
         assert!(context[48] < context[0]);
-        assert_eq!(attend(&qkv, &mut Vec::new()), [0.; 64]);
+        assert_eq!(attend(&qkv, &mut Vec::new(), 1.), [0.; 64]);
     }
 
     #[test]

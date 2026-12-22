@@ -54,7 +54,7 @@ computation budget per decision so a slower host grants no extra deliberation.
 | Frame capture and visual processing | 50 Hz | 40 ms |
 | System One decision | 50 Hz | 30 ms |
 | Motor execution | 100 Hz | 30 ms |
-| System Two revision | 2 Hz | 500–2,000 ms |
+| System Two revision | 2–50 Hz in the [frequency sweep](#planner-frequency-at-fixed-latency) | 600 ms in the sweep |
 
 The baseline from frame capture to a reactive action is **100 ms**. A frame
 captured at 420 ms becomes available at 460 ms. System One issues an intention
@@ -1404,3 +1404,113 @@ A next experiment could perturb teacher practice, keep segments where
 a subsequent correction restores progress, and test on different
 perturbation times. Keep failed recoveries for evaluation and compare
 against the same controller with its error input masked.
+
+### Planner frequency at fixed latency
+
+Separate how often System Two starts a new decision from how long that
+decision takes to reach System One. Overlapping requests let the player
+use a fresher plan without giving the planner a faster reaction time.
+
+| System Two rate | Request interval | Maximum pending | Mean age of source frame at System One |
+| ---: | ---: | ---: | ---: |
+| 2 Hz | 500 ms | 2 | 840 ms |
+| 5 Hz | 200 ms | 3 | 690 ms |
+| 10 Hz | 100 ms | 6 | 640 ms |
+| 20 Hz | 50 ms | 12 | 624 ms |
+| 50 Hz | 20 ms | 30 | 600 ms |
+
+A request at t uses the latest available masks at t, t − 300 ms and
+t − 600 ms. The transformer processes them in chronological request
+order. Each request queues a complete plan for t + 600 ms. System One
+takes the newest due plan on each 20 ms decision tick, indexing both
+the key slots and the interpolated visual expectation by time since
+publication. It reacts to the signed difference between the current and
+expected masks. Its keys take another 100 ms to reach the game.
+A single thread can simulate all pending requests in order. Wall-clock
+inference speed has no effect on those timestamps.
+
+At 20 Hz the request at 50 ms uses the 40 ms frame, publishes at 650 ms
+and first affects the 660 ms decision. The next request at 100 ms uses
+the 100 ms frame and first affects the 700 ms decision. Source frame
+ages above average across the steady 50 Hz consumption ticks. During
+the initial 600 ms System One drives with zero strategy input.
+
+#### Training and controls
+
+Fine-tune five copies of the same direct teacher on the same 70 human
+laps and reflections. Each copy trains at its own request rate for four
+epochs with Adam at 0.0001. Every request predicts the full 600 ms
+keyboard sequence beginning at publication, even when the next request
+will supersede it early. The first key label is the first 20 ms decision
+at or after publication. Only future visual targets use interpolation
+between frames. No future observation enters a planner input.
+
+To bound attention cost, split each lap into six-second blocks in both
+training and inference. Scale the attention age penalty by the request
+interval divided by 600 ms. At each block boundary clear only the
+attention cache. Keep queued plans, the active plan and recent screens.
+These resets are an experimental constraint. The earlier 600 ms cadence
+model retains attention for the full lap.
+
+Refit the three-horizon visual readout for each rate, scaling the ridge
+penalty with examples per second. Train one fresh System One per rate
+on the same three successful teacher laps, seed 42, 12 epochs and 40%
+error masking. Only the conditioning signals vary across the five
+student training sets. This compares systems trained for each rate.
+Both learned weights and request cadence can affect the results.
+
+Use the same 13 maps, standard spawn and two random starts per map
+(seed 71328). Run with feedback throughout. Separately, repeat the
+[forced steering test](#visual-prediction-and-recovery) in both directions
+at three random starts per map (63218). Within each rate the reference
+is its own undisturbed plan-only run. Both perturbed runs use the plan
+until release, when one starts receiving prediction error. Compare
+distance after one and two seconds and the change relative to keeping
+the error masked. The rates can choose different lines before the
+disturbance. A slow or stuck car can also stay close to its reference.
+
+#### Frequency sweep results
+
+For the offline comparison, score the message actually available to
+System One at each of the same 19,714 decision ticks on 20 held-out
+human laps. Road error is the root mean square difference across all
+50 cells. Key loss sums binary cross entropy for the four intentions
+per tick. These measure the planner's predictions before System One
+chooses its own actions.
+
+| Rate | Road error | Key loss | Campaign finishes | Additional A03 finishes |
+| ---: | ---: | ---: | ---: | ---: |
+| 2 Hz | 0.2594 | 1.309 | 1/39 | 5/10 |
+| 5 Hz | 0.2515 | 1.310 | 1/39 | 4/10 |
+| 10 Hz | 0.2462 | 1.313 | 3/39 | 5/10 |
+| 20 Hz | 0.2449 | 1.312 | 1/39 | 3/10 |
+| 50 Hz | 0.2422 | 1.308 | 1/39 | 6/10 |
+
+The apparent advantage at 10 Hz prompted a separate A03 check with
+ten additional random starts (66391), excluding the repeated standard
+spawn. Holding accelerate from 100 ms onward with steering released
+finished 1/39 campaign runs and 3/10 additional starts. A03 is weak
+evidence of steering skill. Faster updates reduced road error by 6.6%
+from 2 to 50 Hz while the key loss barely moved.
+
+Each rate had 78 forced steering cases. Distances are means in metres
+from that rate's reference. Change is feedback minus plan only at two
+seconds. Negative values indicate that enabling feedback moved the car
+closer on average.
+
+| Rate | Checkpoints | Feedback at 1 s | Plan only at 2 s | Feedback at 2 s | Change at 2 s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 Hz | 7 | 5.45 | 10.75 | 11.35 | +0.60 |
+| 5 Hz | 6 | 4.72 | 11.09 | 10.52 | −0.58 |
+| 10 Hz | 7 | 6.13 | 12.77 | 12.66 | −0.11 |
+| 20 Hz | 6 | 4.73 | 11.28 | 10.79 | −0.49 |
+| 50 Hz | 7 | 3.84 | 8.81 | 8.94 | +0.13 |
+
+All campaign finishes were on A03. The 50 Hz driver stayed closest
+on average, but it also had the smallest initial displacement (0.15 m
+versus 0.24 m at 10 Hz). Its plan-only result was slightly better.
+The largest paired benefit was at 5 Hz. On unseen A13–A15, feedback
+increased mean two-second distance at every rate. With one training
+seed and a single intervention time, no rate consistently improved
+both driving and recovery. Repeat with matched speeds at intervention
+and multiple training seeds before selecting a default.

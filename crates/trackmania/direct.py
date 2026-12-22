@@ -32,13 +32,14 @@ def examples(paths):
             yield x.reshape(len(x), 2400), *targets(y)
 
 
-def fit(laps):
-    params = transformer.initialize(42)
+def fit(laps, params=None, *, epochs=20, rate=.0005, age_scale=1.):
+    if params is None:
+        params = transformer.initialize(42)
     rng = np.random.default_rng(42)
     first = [np.zeros_like(p) for p in params]
     second = [np.zeros_like(p) for p in params]
     step = 0
-    for _ in range(20):
+    for _ in range(epochs):
         order = rng.permutation(len(laps))
         for start in range(0, len(order), 8):
             batch = [laps[j] for j in order[start:start+8]]
@@ -49,14 +50,14 @@ def fit(laps):
             for i, (screens, labels, weights) in enumerate(batch):
                 n = len(screens)
                 x[i, :n], y[i, :n], count[i, :n] = screens, labels, weights
-            logits, state = transformer.forward(params, x)
+            logits, state = transformer.forward(params, x, age_scale)
             error = (1 / (1 + np.exp(-logits)) - y) * count / count.sum()
             grads = transformer.backward(params, x, state, error)
             step += 1
             for p, m, v, g in zip(params, first, second, grads, strict=True):
                 m[:] = .9 * m + .1 * g
                 v[:] = .999 * v + .001 * g * g
-                p -= .0005 * (m / (1 - .9**step)) / (np.sqrt(v / (1 - .999**step)) + 1e-8)
+                p -= rate * (m / (1 - .9**step)) / (np.sqrt(v / (1 - .999**step)) + 1e-8)
     return params
 
 
