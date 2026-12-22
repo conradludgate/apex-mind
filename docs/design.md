@@ -218,7 +218,7 @@ car into an offscreen texture. Frame zero uses the spawn pose. The final pose
 is at 24,540 ms. At 50 Hz this yields 1,228 images including both endpoints.
 
 This checks camera geometry and pixel readback. The prototype uses synthetic
-materials and has no HUD, original decorative meshes or learned driver.
+materials and has no HUD or original decorative meshes.
 
 ### Closed-loop System One baseline
 
@@ -238,8 +238,8 @@ left or right key taps while holding accelerate.
 A ten-tick queue models the combined 100 ms delay. Start with all keys
 released and hold each delivered mask for two physics ticks. Recording PNGs
 may slow the host without changing the tick schedule. This deterministic
-experiment leaves the individual delay stages, human noise, learned vision
-and System Two for later comparisons.
+baseline leaves the individual delay stages, human noise and System Two
+for later comparisons.
 
 [ForeverValidator](https://github.com/Skycrafter-dev/ForeverValidator) also
 supports stepping and rewinding Stadium simulations. Its documented setup
@@ -264,11 +264,67 @@ baseline for players with only Nations Forever.
 
 ## Training sequence
 
-Start with scripted policies to test scheduling. Train the encoder to predict
-future visual features and apparent motion, then imitate human controls with
-the reaction delay accounted for in frame-to-action alignment. The four ghosts
-are useful pipeline checks. Collect more varied demonstrations before assessing
-generalisation. Use closed-loop practice to learn recovery from mistakes, then
-train strategic guidance and test whether repeated strategies can become
-reactive skills. PyTorch training and a Rust inference backend are candidates.
-Model sizes, delays and training budgets remain experiments.
+System One needs to drive an unfamiliar track before it can benefit from a
+plan. Use a 256-value zero vector for normal driving and initialise every run
+with cleared history. The same interface can later carry published strategies.
+Zero inputs give the strategy weights zero gradient, so the initial model
+cannot be expected to interpret a nonzero plan.
+
+1. **Imitate demonstrations.** Learn visual driving with a neutral strategy.
+   Pair a frame at time t with keys applied at t + 100 ms. At deployment,
+   queue the prediction for 100 ms. The label describes what should happen
+   at delivery, so there is only one delay. Split by entire run and evaluate
+   in the live loop. A small steering error changes the next observation.
+2. **Practise without a plan.** Use reinforcement learning on multiple tracks
+   with rewards for route progress, checkpoint acceptance and quick finishes.
+   Penalise collisions and getting stuck. Keep privileged reward calculations
+   in the evaluator. Include recoveries and test on unseen tracks. For a
+   recurrent policy, try limiting history to 0.5–1 s and test whether it
+   memorises tracks.
+3. **Teach conditioning.** Sample synthetic requests for road position,
+   speed versus stability, or early preparation for a bend. Reward following
+   the request while still progressing. Mix in neutral runs to preserve
+   independent driving and test on matched observations with different goals.
+4. **Train System Two.** Freeze System One initially. Learn when and how to
+   revise the strategy through ordinary practice runs, observing the player's
+   experience with the planning delay. Only the environment steps the game.
+5. **Fine-tune together.** Compare neutral, fixed-plan and replanning runs
+   with the same practice budget. Check for regressions on unfamiliar tracks
+   and with delayed, absent or stale plans.
+
+### A01 imitation experiment
+
+Use the same elevated camera as the scripted controller. Replay each ghost
+with its original 10 ms controls and check all three splits before saving the
+lap. At 50 Hz sample the pre-step image and look up the key mask ten physics
+ticks later. Omit the tail without a target. Ghosts 0, 1 and 3 provide 4,408
+examples. Use the 1,455 examples from ghost 2 for validation and tuning.
+All four laps share a track, so this cannot measure transfer to a new track.
+
+The small CNN uses a fixed asphalt colour filter on rendered pixels. Each
+8 × 8 block in the upper 160 rows gives one road coverage fraction. Stack
+the resulting 40 × 20 image with its difference from 100 ms ago, padding
+history with the spawn image. A learned convolution with eight 4 × 4 filters
+and stride two produces a 19 × 9 grid. Flatten it, append the neutral vector
+and feed a 32-unit hidden layer and four key logits. Use ReLU activations
+after convolution and the hidden layer. Train with Adam and independent
+binary cross entropy. Mirror the images and swap left and right labels.
+
+At inference, average logits from the original and mirrored views after
+swapping steering outputs back. Threshold pedal probabilities at 0.5.
+Accumulate the difference between
+right and left probabilities to generate short digital taps. Offline exact
+matches use independent 0.5 thresholds for all four keys. Report performance
+on steering frames separately since straight driving dominates. Compare
+with constant training frequencies and measure checkpoint and finish times
+under closed-loop control.
+
+The initial experiment uses 52,396 parameters, batch size 128, seed 42
+and 12 epochs selected for closed-loop progress. A Radeon 890M run passed
+both checkpoints at 22.390 s and 31.770 s, then hit the barrier before
+the finish and timed out at 60 s. The model matched 91.5% of training
+masks and 76.8% of validation masks (35.3% on validation turns). Constant
+key frequencies matched 70.3% and 0% respectively on validation. Summed
+binary cross entropy per validation frame was worse for the CNN (1.250
+versus 1.025), indicating costly confident errors. These are tuning results
+on A01. Use fresh tracks and recovery demonstrations for further evaluation.

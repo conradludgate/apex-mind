@@ -17,7 +17,7 @@ within its reaction budget while the planner works out a different line.
 ## Project status
 
 The workspace contains two library scaffolds, native smoke tests, an offscreen renderer and an [initial design](docs/design.md).
-The Rust harness can replay recorded controls or drive A01 headlessly with a simple visual System One policy.
+The Rust harness can replay recorded controls or drive A01 headlessly with either a scripted or imitation-trained visual System One policy.
 
 | Crate | Intended responsibility |
 | --- | --- |
@@ -122,3 +122,29 @@ new `local/a01/drive/` directory. Move any previous recording aside first.
 The CSV gives simulation time and the intended and applied key masks every
 10 ms. Mask values 1, 2, 4 and 8 mean accelerate, brake, left and right respectively.
 The applied column starts with ten zeroes and then trails intentions by ten rows.
+
+## Train System One on A01
+
+Prepare the scene and live helper above. The trainer uses Python 3 with
+NumPy on CPU (included in `nix-shell`). Rendering and inference run in Rust.
+
+```sh
+cargo run --locked --release --example a01 -- --dataset
+python3 crates/trackmania/train.py
+cargo run --locked --release --example a01 -- --drive --cnn
+```
+
+The first command verifies all four ghost laps and caches aligned examples
+in `local/a01/ghost-*.samples`. Regenerate them after changing the camera,
+pixel preprocessing, timing or ghosts. The trainer uses ghosts 0, 1 and 3,
+reports validation metrics on ghost 2 and writes `local/a01/cnn.json`.
+The Rust loader checks its predictions against a training example before
+starting. All samples, weights and recordings stay under ignored `local/`.
+Add `--record` after `--cnn` for a new `local/a01/cnn-drive/` recording.
+Run `python3 -B crates/trackmania/test_train.py` to check the trainer without
+game fixtures.
+
+The CNN is experimental. It can reach both checkpoints and still time out
+at 60 simulated seconds. A timeout returns a nonzero exit status. See the
+[training design](docs/design.md#training-sequence) for the neutral strategy,
+100 ms alignment and limits of single-track validation.

@@ -12,7 +12,7 @@ pub struct Driver {
 }
 
 // The synthetic asphalt is cool grey, including some variation from fog.
-fn asphalt(pixel: &[u8]) -> bool {
+pub(super) fn asphalt(pixel: &[u8]) -> bool {
     let [r, g, b] = [pixel[0] as i32, pixel[1] as i32, pixel[2] as i32];
     (65..120).contains(&r) && (1..=9).contains(&(g - r)) && (3..=13).contains(&(b - g))
 }

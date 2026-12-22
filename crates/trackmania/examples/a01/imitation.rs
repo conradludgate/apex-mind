@@ -1,0 +1,141 @@
+//! Both ghost collection and live inference use the same pixel reduction.
+use super::{RenderResult, WIDTH, policy::asphalt};
+use std::{collections::VecDeque, fs, path::Path};
+
+pub fn image(pixels: &[u8]) -> [u8; 800] {
+    let mut mask = [0; 800];
+    for (y, row) in pixels
+        .as_chunks::<{ WIDTH as usize * 4 }>()
+        .0
+        .iter()
+        .take(160)
+        .enumerate()
+    {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            mask[y / 8 * 40 + x / 8] += u8::from(asphalt(pixel));
+        }
+    }
+    mask
+}
+
+#[derive(serde::Deserialize)]
+struct Model {
+    weights: [Vec<f32>; 6],
+    check: Vec<u8>,
+    logits: [f32; 4],
+}
+
+fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
+    let mut out = [0.; N];
+    out.copy_from_slice(bias);
+    for (&input, row) in x.iter().zip(weights.as_chunks::<N>().0) {
+        if input != 0. {
+            for (value, w) in out.iter_mut().zip(row) {
+                *value += input * w;
+            }
+        }
+    }
+    out
+}
+
+impl Model {
+    fn predict(&self, now: &[u8], previous: &[u8], strategy: &[f32; 256]) -> [f32; 4] {
+        let [conv, b, dense, c, out, d] = &self.weights;
+        let mut features = Vec::with_capacity(171 * 8 + 256);
+        for y in (0..=16).step_by(2) {
+            for x in (0..=36).step_by(2) {
+                let mut patch = [0.; 32];
+                for k in 0..16 {
+                    let i = (y + k / 4) * 40 + x + k % 4;
+                    patch[k] = now[i] as f32 / 64.;
+                    patch[k + 16] = patch[k] - previous[i] as f32 / 64.;
+                }
+                features.extend(linear::<8>(&patch, conv, b).map(|v| v.max(0.)));
+            }
+        }
+        features.extend_from_slice(strategy);
+        let hidden = linear::<32>(&features, dense, c).map(|v| v.max(0.));
+        linear(&hidden, out, d)
+    }
+}
+
+pub struct Cnn {
+    model: Model,
+    history: VecDeque<[u8; 800]>,
+    residual: f32,
+}
+
+impl Cnn {
+    pub fn load(path: &Path) -> RenderResult<Self> {
+        let model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if model.weights.each_ref().map(Vec::len)
+            != [32 * 8, 8, (171 * 8 + 256) * 32, 32, 32 * 4, 4]
+            || model.check.len() != 1600
+        {
+            return Err("unexpected CNN shape".into());
+        }
+        let (previous, now) = model.check.split_at(800);
+        let logits = model.predict(now, previous, &[0.; 256]);
+        if logits
+            .iter()
+            .zip(model.logits)
+            .any(|(a, b)| !a.is_finite() || (a - b).abs() > 0.001)
+        {
+            return Err("Rust CNN prediction disagrees with trainer".into());
+        }
+        Ok(Self {
+            model,
+            history: VecDeque::new(),
+            residual: 0.,
+        })
+    }
+    pub fn keys(&mut self, pixels: &[u8]) -> u8 {
+        let now = image(pixels);
+        let previous = self.history.front().unwrap_or(&now);
+        let logits = self.model.predict(&now, previous, &[0.; 256]);
+        // Average mirrored logits with left and right swapped back.
+        let flip = |frame: &[u8; 800]| {
+            let mut frame = *frame;
+            for row in frame.as_chunks_mut::<40>().0 {
+                row.reverse();
+            }
+            frame
+        };
+        let mirror = self.model.predict(&flip(&now), &flip(previous), &[0.; 256]);
+        let logits: [f32; 4] = std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5);
+        if self.history.len() == 5 {
+            self.history.pop_front();
+        }
+        self.history.push_back(now);
+        let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
+        let pedals = u8::from(gas > 0.5) | (u8::from(brake > 0.5) << 1);
+        // Preserve weak steering requests as a density of digital taps.
+        self.residual += right - left;
+        if self.residual > 0.5 {
+            self.residual -= 1.;
+            pedals | 8
+        } else if self.residual < -0.5 {
+            self.residual += 1.;
+            pedals | 4
+        } else {
+            pedals
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coverage_counts_only_asphalt_in_each_block() {
+        let mut pixels = vec![0; 320 * 180 * 4];
+        for (x, y) in [(0, 0), (7, 7), (8, 0), (319, 159), (0, 160)] {
+            let i = (y * 320 + x) * 4;
+            pixels[i..i + 4].copy_from_slice(&[80, 87, 100, 255]);
+        }
+        let mask = image(&pixels);
+        assert_eq!((mask[0], mask[1], mask[799]), (2, 1, 1));
+        assert_eq!(mask.iter().sum::<u8>(), 4);
+    }
+}

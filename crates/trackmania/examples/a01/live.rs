@@ -29,18 +29,21 @@ struct Scenery {
 }
 
 pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
-    let record = match args {
+    let cnn = args.first().is_some_and(|s| s == "--cnn");
+    let record = match &args[usize::from(cnn)..] {
         [] => false,
         [arg] if arg == "--record" => true,
-        _ => return Err("usage: a01 --drive [--record]".into()),
+        _ => return Err("usage: a01 --drive [--cnn] [--record]".into()),
     };
-    let scene: Scenery = serde_json::from_slice(&fs::read(dir.join("scene.json"))?)?;
-    if scene.version != 3 {
-        return Err("expected TMNF-C v3 scene".into());
-    }
-    let vertices = scene.track.vertices()?;
+    let vertices = geometry(dir)?;
     let render = renderer(&vertices, true)?;
-    let output = dir.join("drive");
+    let mut model = if cnn {
+        Some(super::imitation::Cnn::load(&dir.join("cnn.json"))?)
+    } else {
+        None
+    };
+    let mut driver = Driver::default();
+    let output = dir.join(if cnn { "cnn-drive" } else { "drive" });
     let trace = if record {
         fs::create_dir(&output)?;
         let mut file = fs::File::create(output.join("keys.csv"))?;
@@ -49,23 +52,55 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     } else {
         None
     };
+    simulate(dir, |actions, states| {
+        run(
+            actions,
+            states,
+            render,
+            trace,
+            &output,
+            |pixels| match &mut model {
+                Some(cnn) => cnn.keys(pixels),
+                None => driver.keys(pixels),
+            },
+        )
+    })
+}
+
+fn geometry(dir: &Path) -> RenderResult<Vec<[f32; 4]>> {
+    let scene: Scenery = serde_json::from_slice(&fs::read(dir.join("scene.json"))?)?;
+    if scene.version != 3 {
+        return Err("expected TMNF-C v3 scene".into());
+    }
+    let vertices = scene.track.vertices()?;
+    Ok(vertices)
+}
+
+fn simulate(
+    dir: &Path,
+    drive: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> RenderResult<()>,
+) -> RenderResult<()> {
     let mut child = Command::new(dir.join("a01-live"))
         .current_dir(dir.join("../.."))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{e}. Run crates/trackmania/smoke/run.sh --live first"))?;
-    let result = run(
-        child.stdin.take().unwrap(),
-        child.stdout.take().unwrap(),
-        render,
-        trace,
-        &output,
-    );
+    let result = drive(child.stdin.take().unwrap(), child.stdout.take().unwrap());
     if !child.wait()?.success() {
         return Err("simulation failed".into());
     }
     result
+}
+
+fn observe(states: &mut impl Read) -> RenderResult<([f32; 8], [u32; 3])> {
+    // Native little-endian x86-64 protocol in smoke/a01.c.
+    let mut bytes = [0u8; 44];
+    states.read_exact(&mut bytes)?;
+    let splits: [u32; 3] =
+        std::array::from_fn(|i| u32::from_le_bytes(bytes[32 + i * 4..][..4].try_into().unwrap()));
+    let pose = std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4..][..4].try_into().unwrap()));
+    Ok((pose, splits))
 }
 
 fn run(
@@ -74,17 +109,12 @@ fn run(
     render: impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
     mut trace: Option<fs::File>,
     output: &Path,
+    mut decide: impl FnMut(&[u8]) -> u8,
 ) -> RenderResult<()> {
-    let mut driver = Driver::default();
     let mut keyboard = Keyboard::default();
     let mut intended = 0;
     for tick in 0..=60000 / TICK_MS {
-        // Native little-endian x86-64 protocol in smoke/a01.c.
-        let mut bytes = [0u8; 44];
-        states.read_exact(&mut bytes)?;
-        let splits: [u32; 3] = std::array::from_fn(|i| {
-            u32::from_le_bytes(bytes[32 + i * 4..][..4].try_into().unwrap())
-        });
+        let (pose, splits) = observe(&mut states)?;
         let ms = tick * TICK_MS;
         if splits[2] != 0 || ms >= 60000 {
             println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
@@ -94,14 +124,11 @@ fn run(
             return Ok(());
         }
         if tick % FRAME_TICKS == 0 {
-            let pose = std::array::from_fn(|i| {
-                f32::from_le_bytes(bytes[i * 4..][..4].try_into().unwrap())
-            });
             let pixels = render(&pose)?;
             if trace.is_some() {
                 save(&output.join(format!("{ms:05}.png")), &pixels)?;
             }
-            intended = driver.keys(&pixels);
+            intended = decide(&pixels);
         }
         let held = keyboard.step(tick, intended);
         if let Some(file) = &mut trace {
@@ -112,9 +139,81 @@ fn run(
     Err("60 s simulation timeout".into())
 }
 
+fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
+    let mut lines = data.lines();
+    let triple = |line: &str| -> RenderResult<[u32; 3]> {
+        Ok(line
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<_>, _>>()?
+            .try_into()
+            .map_err(|_| "expected three ghost fields")?)
+    };
+    let expected = triple(lines.next().ok_or("empty ghost")?)?;
+    let mut keys = vec![0; expected[2] as usize / TICK_MS];
+    for line in lines {
+        let [ms, key, down] = triple(line)?;
+        if ms == 0 || !matches!(key, 1 | 2 | 4 | 8) || down > 1 {
+            return Err("invalid ghost event".into());
+        }
+        // A tick consumes events in (start, end].
+        let start = (ms as usize - 1) / TICK_MS;
+        for mask in keys.iter_mut().skip(start) {
+            if down == 1 {
+                *mask |= key as u8
+            } else {
+                *mask &= !(key as u8)
+            }
+        }
+    }
+    Ok((expected, keys))
+}
+
+pub fn dataset(dir: &Path) -> RenderResult<()> {
+    let vertices = geometry(dir)?;
+    let render = renderer(&vertices, true)?;
+    for index in 0..4 {
+        let (expected, keys) = ghost(&fs::read_to_string(dir.join(format!("ghost-{index}.txt")))?)?;
+        let mut samples = Vec::new();
+        simulate(dir, |mut actions, mut states| {
+            for (tick, &mask) in keys.iter().enumerate() {
+                let (pose, _) = observe(&mut states)?;
+                if tick % FRAME_TICKS == 0
+                    && let Some(&label) = keys.get(tick + DELAY_TICKS)
+                {
+                    samples.push(label);
+                    samples.extend_from_slice(&super::imitation::image(&render(&pose)?));
+                }
+                actions.write_all(&[mask])?;
+            }
+            let (_, actual) = observe(&mut states)?;
+            if actual != expected {
+                return Err(
+                    format!("ghost {index} splits {actual:?} expected {expected:?}").into(),
+                );
+            }
+            Ok(())
+        })?;
+        println!(
+            "Ghost {index} {expected:?} ms, {} examples",
+            samples.len() / 801
+        );
+        fs::write(dir.join(format!("ghost-{index}.samples")), samples)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ghost_events_include_the_right_endpoint() {
+        let (_, keys) = ghost("10 20 140\n10 1 1\n100 4 1\n101 4 0\n110 8 1\n130 8 0").unwrap();
+        assert_eq!(keys[9], 5);
+        assert_eq!(keys[DELAY_TICKS], 9);
+        assert_eq!(keys[DELAY_TICKS + FRAME_TICKS], 1);
+    }
+
     #[test]
     fn loop_waits_for_delayed_pixels_and_stops_at_finish() {
         let mut states = vec![0u8; 44 * 14];
@@ -135,6 +234,7 @@ mod tests {
             render,
             None,
             Path::new("."),
+            |_| 1,
         )
         .unwrap();
         assert_eq!(frames.get(), 7);

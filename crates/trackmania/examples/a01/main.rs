@@ -3,6 +3,7 @@ use serde::Deserialize;
 use std::{fs, path::Path, sync::mpsc};
 use wgpu::{self as gpu, util::DeviceExt};
 
+mod imitation;
 mod live;
 mod mesh;
 mod policy;
@@ -54,6 +55,9 @@ fn poses(scene: &Scene, times: &[usize]) -> RenderResult<Vec<(usize, [f32; 8])>>
 fn main() -> RenderResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
+    if args == ["--dataset"] {
+        return live::dataset(&dir);
+    }
     if args.first().is_some_and(|s| s == "--drive") {
         return live::drive(&dir, &args[1..]);
     }
