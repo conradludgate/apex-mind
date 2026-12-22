@@ -362,12 +362,34 @@ finish on Radeon 890M. These results describe tuning on one track. Repeating
 a deterministic run checks reproducibility, not robustness to new starts,
 rendering changes or other maps.
 
-### Extending to other maps
+### Testing robustness and transfer
 
-A02 and A03 each have four digital campaign ghosts and one intermediate
-checkpoint. The current helper pins A01's challenge hash, asset paths and
-two intermediate checkpoints. Prepare a collision snapshot, spawn vehicle,
-route and scene for each map. Pass the matching map configuration to the
-simulator and renderer, handle variable checkpoint counts and verify the
-campaign times before generating training pairs. Keep a complete map out
-of training to measure transfer.
+Freeze the A01 Exchange weights, steering gain and 100 ms reaction delay.
+For each trial create a fresh world, CNN history, steering accumulator and
+keyboard queue. Trial zero uses the original spawn. For the remaining trials
+draw a uniform lateral offset from −0.75 to 0.75 m and a forward speed
+from 0 to 5 m/s in the car's local frame. Larger offsets can intersect the
+start structure. The perturbation changes body position and linear velocity
+at tick zero, with the original orientation and wheel state. This tests small
+disturbances. It does not simulate a fully settled rolling start.
+
+Compare the same starts on the training track and on two unseen maps.
+Campaign replays on the latter validate the simulator only. No A02 or A03
+examples enter training. Use a separate camera test to distinguish sensitivity
+to image geometry from changes in driving conditions.
+
+| Map and policy view | Standard finish | Random starts reaching first gate | Random starts finishing | Median of finishes |
+| --- | ---: | ---: | ---: | ---: |
+| A01 elevated | 26.340 s | 14/16 | 5/16 | 34.480 s |
+| A02 elevated | DNF | 0/16 | 0/16 | — |
+| A03 elevated | 33.620 s | 16/16 | 15/16 | 28.490 s |
+| A01 chase | DNF | 0/8 | 0/8 | — |
+
+These Radeon 890M results use eight draws per seed (42 and 12345 for
+elevated, 42 for chase). Medians exclude trial zero and timeouts. Twelve
+randomized A01 runs reached the second checkpoint, so many failures occurred
+late in the lap. A03 demonstrates some transfer. A02 includes dirt and the
+CNN uses a fixed asphalt filter. The standard A02 recording shows a collision
+with a barrier before the checkpoint. A controlled comparison would be needed
+to attribute the failure to surface recognition. Keep these runs as evaluation
+data and reserve new maps and seeds for testing if training changes.

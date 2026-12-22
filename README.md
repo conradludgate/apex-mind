@@ -174,6 +174,40 @@ of digital taps during driving. It does not affect the training loss.
 Add `--record` to the drive command to create `local/a01/tmx-drive/`.
 The campaign-only model and recordings use separate paths.
 
-To prepare digital controls for A02 or A03, run the extractor with `A02`
-or `A03` in place of `tmx`. Each writes to its own map directory. The
-physics helper and dataset renderer currently support A01 only.
+## Test starts, cameras and unseen tracks
+
+Use the A01 Exchange model above. Rebuild the native helper with
+`./crates/trackmania/smoke/run.sh --live` for A01 alone. To include A02 and
+A03, use `--transfer` instead. It needs the A01 fixtures, the original game
+packs, .NET 10 SDK, and Python with pygbx and python-lzo. The build restores
+the pinned GBX helper, prepares the two extra maps and verifies the twelve
+campaign ghosts. See [fixture limitations](crates/trackmania/smoke/A01.md#transfer-fixtures).
+
+```sh
+./crates/trackmania/smoke/run.sh --transfer
+cargo build --locked --release --example a01
+target/release/examples/a01 --evaluate a01 8 42
+target/release/examples/a01 --evaluate a02 8 42
+target/release/examples/a01 --evaluate a03 8 42
+target/release/examples/a01 --evaluate a01 8 42 --chase
+```
+
+The arguments after `--evaluate` are the map, number of random starts and
+seed. Trial zero is an extra standard run. Use the same seed for matched
+lateral offsets (±0.75 m) and forward speeds (0–5 m/s). CSV output includes
+the actual start parameters and split times. A zero time means a missed
+gate or finish within 60 simulated seconds. A blank second checkpoint means
+the map has only one. Timeouts count as evaluation results. Simulator and
+renderer errors stop the batch.
+
+Use `--chase` in evaluation to change what the CNN sees. For a lower
+spectator camera that preserves the policy's elevated view, use `--watch`
+in a single drive. Omit the map for A01. As with `--record`, move an
+existing recording aside before repeating the command.
+
+```sh
+target/release/examples/a01 --drive --tmx a03 --watch
+```
+
+This writes 50 Hz frames and the key trace to `local/a03/tmx-drive.chase/`.
+Use `--record` instead to save the policy frames in `local/a03/tmx-drive/`.

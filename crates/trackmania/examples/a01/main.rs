@@ -55,6 +55,9 @@ fn poses(scene: &Scene, times: &[usize]) -> RenderResult<Vec<(usize, [f32; 8])>>
 fn main() -> RenderResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
+    if args.first().is_some_and(|s| s == "--evaluate") {
+        return live::evaluate(&dir, &args[1..]);
+    }
     if args == ["--dataset"] {
         let names = (0..4).map(|i| format!("ghost-{i}")).collect::<Vec<_>>();
         return live::dataset(&dir, &names);
@@ -114,7 +117,7 @@ fn renderer(
     let count = vertices.len() as u32;
     let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    println!("Rendering with {}", adapter.get_info().name);
+    eprintln!("Rendering with {}", adapter.get_info().name);
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let shader = device.create_shader_module(gpu::include_wgsl!("scene.wgsl"));
     let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {

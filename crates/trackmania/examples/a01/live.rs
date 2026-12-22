@@ -34,18 +34,38 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
         _ => (None, args),
     };
+    let (map, rest) = match rest.split_first() {
+        Some((flag, rest)) if matches!(flag.as_str(), "a02" | "a03") => (flag.as_str(), rest),
+        _ => ("a01", rest),
+    };
+    let assets = dir.join("..").join(map);
+    let watch = rest == ["--watch"];
     let record = match rest {
         [] => false,
-        [arg] if arg == "--record" => true,
-        _ => return Err("usage: a01 --drive [--cnn | --tmx] [--record]".into()),
+        [arg] if arg == "--record" || watch => true,
+        _ => {
+            return Err(
+                "usage: a01 --drive [--cnn | --tmx] [a02 | a03] [--record | --watch]".into(),
+            );
+        }
     };
-    let vertices = geometry(dir)?;
+    let vertices = geometry(&assets)?;
     let render = renderer(&vertices, true)?;
+    let spectator = if watch {
+        Some(renderer(&vertices, false)?)
+    } else {
+        None
+    };
     let mut model = name
         .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json"))))
         .transpose()?;
     let mut driver = Driver::default();
-    let output = dir.join(name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive")));
+    let output = assets.join(name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive")));
+    let output = if watch {
+        output.with_extension("chase")
+    } else {
+        output
+    };
     let trace = if record {
         fs::create_dir(&output)?;
         let mut file = fs::File::create(output.join("keys.csv"))?;
@@ -54,19 +74,93 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     } else {
         None
     };
-    simulate(dir, |actions, states| {
+    let splits = simulate(dir, &[map, "0", "0"], |actions, states| {
         run(
             actions,
             states,
             render,
             trace,
-            &output,
+            |ms, pose, pixels| {
+                if let Some(view) = &spectator {
+                    save(&output.join(format!("{ms:05}.png")), &view(pose)?)
+                } else {
+                    save(&output.join(format!("{ms:05}.png")), pixels)
+                }
+            },
             |pixels| match &mut model {
                 Some(cnn) => cnn.keys(pixels),
                 None => driver.keys(pixels),
             },
         )
-    })
+    })?;
+    if map == "a01" {
+        println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
+    } else {
+        println!(
+            "{map} checkpoint and finish (ms, zero if missed) [{}, {}]",
+            splits[0], splits[2]
+        );
+    }
+    if splits[2] == 0 {
+        return Err("60 s simulation timeout".into());
+    }
+    Ok(())
+}
+
+// Draw a reproducible pair per trial, independent of the map and policy.
+fn start(seed: &mut u64) -> (f32, f32) {
+    let mut unit = || {
+        *seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (*seed >> 40) as f32 / 16777216.
+    };
+    (1.5 * unit() - 0.75, 5. * unit())
+}
+
+pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
+    let [map, count, seed, options @ ..] = args else {
+        return Err("usage: a01 --evaluate a01|a02|a03 COUNT SEED [--chase]".into());
+    };
+    let chase = options == ["--chase"];
+    if !matches!(map.as_str(), "a01" | "a02" | "a03") || (!options.is_empty() && !chase) {
+        return Err("invalid map or camera".into());
+    }
+    let count = count.parse::<u32>()?;
+    let mut seed = seed.parse::<u64>()?;
+    let vertices = geometry(&dir.join("..").join(map))?;
+    let render = renderer(&vertices, !chase)?;
+    println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms");
+    for trial in 0..=count {
+        let (x, v) = if trial == 0 {
+            (0., 0.)
+        } else {
+            start(&mut seed)
+        };
+        let mut model = super::imitation::Cnn::load(&dir.join("tmx.json"))?;
+        let [first, second, finish] = simulate(
+            dir,
+            &[map, &x.to_string(), &v.to_string()],
+            |actions, states| {
+                run(
+                    actions,
+                    states,
+                    &render,
+                    None,
+                    |_, _, _| Ok(()),
+                    |pixels| model.keys(pixels),
+                )
+            },
+        )?;
+        let camera = if chase { "chase" } else { "elevated" };
+        let cp2 = if map == "a01" {
+            second.to_string()
+        } else {
+            String::new()
+        };
+        println!("{map},{camera},{trial},{x},{v},{first},{cp2},{finish}");
+    }
+    Ok(())
 }
 
 fn geometry(dir: &Path) -> RenderResult<Vec<[f32; 4]>> {
@@ -78,17 +172,31 @@ fn geometry(dir: &Path) -> RenderResult<Vec<[f32; 4]>> {
     Ok(vertices)
 }
 
-fn simulate(
+fn simulate<T>(
     dir: &Path,
-    drive: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> RenderResult<()>,
-) -> RenderResult<()> {
+    args: &[&str],
+    drive: impl FnOnce(std::process::ChildStdin, std::process::ChildStdout) -> RenderResult<T>,
+) -> RenderResult<T> {
     let mut child = Command::new(dir.join("a01-live"))
+        .args(args)
         .current_dir(dir.join("../.."))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{e}. Run crates/trackmania/smoke/run.sh --live first"))?;
-    let result = drive(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    let mut states = child.stdout.take().unwrap();
+    let actions = child.stdin.take().unwrap();
+    let result = (|| {
+        if let Some(map) = args.first() {
+            // An older A01-only helper ignores arguments and sends pose bytes.
+            let mut reply = [0; 3];
+            states.read_exact(&mut reply)?;
+            if reply != map.as_bytes() {
+                return Err("unexpected simulator map, rebuild with smoke/run.sh --live".into());
+            }
+        }
+        drive(actions, states)
+    })();
     if !child.wait()?.success() {
         return Err("simulation failed".into());
     }
@@ -110,25 +218,21 @@ fn run(
     mut states: impl Read,
     render: impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
     mut trace: Option<fs::File>,
-    output: &Path,
+    record: impl Fn(usize, &[f32; 8], &[u8]) -> RenderResult<()>,
     mut decide: impl FnMut(&[u8]) -> u8,
-) -> RenderResult<()> {
+) -> RenderResult<[u32; 3]> {
     let mut keyboard = Keyboard::default();
     let mut intended = 0;
     for tick in 0..=60000 / TICK_MS {
         let (pose, splits) = observe(&mut states)?;
         let ms = tick * TICK_MS;
         if splits[2] != 0 || ms >= 60000 {
-            println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
-            if splits[2] == 0 {
-                break;
-            }
-            return Ok(());
+            return Ok(splits);
         }
         if tick % FRAME_TICKS == 0 {
             let pixels = render(&pose)?;
             if trace.is_some() {
-                save(&output.join(format!("{ms:05}.png")), &pixels)?;
+                record(ms, &pose, &pixels)?;
             }
             intended = decide(&pixels);
         }
@@ -138,7 +242,7 @@ fn run(
         }
         actions.write_all(&[held])?;
     }
-    Err("60 s simulation timeout".into())
+    unreachable!()
 }
 
 fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
@@ -177,7 +281,7 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
     for name in names {
         let (expected, keys) = ghost(&fs::read_to_string(dir.join(format!("{name}.txt")))?)?;
         let mut samples = Vec::new();
-        simulate(dir, |mut actions, mut states| {
+        simulate(dir, &[], |mut actions, mut states| {
             for (tick, &mask) in keys.iter().enumerate() {
                 let (pose, _) = observe(&mut states)?;
                 if tick % FRAME_TICKS == 0
@@ -203,6 +307,20 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn starts_are_seeded_and_inside_the_start_lane() {
+        let mut a = 42;
+        let mut b = 42;
+        let first = start(&mut a);
+        assert_eq!(first, start(&mut b));
+        assert_ne!(first, start(&mut a));
+        for _ in 0..1000 {
+            let (lateral, speed) = start(&mut b);
+            assert!((-0.75..0.75).contains(&lateral));
+            assert!((0.0..5.0).contains(&speed));
+        }
+    }
+
     #[test]
     fn ghost_events_include_the_right_endpoint() {
         let (_, keys) = ghost("10 20 140\n10 1 1\n100 4 1\n101 4 0\n110 8 1\n130 8 0").unwrap();
@@ -230,7 +348,7 @@ mod tests {
             states.as_slice(),
             render,
             None,
-            Path::new("."),
+            |_, _, _| Ok(()),
             |_| 1,
         )
         .unwrap();
