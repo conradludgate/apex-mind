@@ -1,5 +1,6 @@
 """Export the local collision mesh and fastest campaign ghost via TMNF-C."""
 import hashlib
+from extract import title
 from pathlib import Path
 import struct
 import subprocess
@@ -8,7 +9,7 @@ import sys
 local = Path(__file__).resolve().parents[3] / "local"
 name = sys.argv[2] if len(sys.argv) > 2 else "A01"
 assets = local / name.lower()
-challenge = local / f"tmnf/app/GameData/Tracks/Campaigns/Nations/White/{name}-Race.Challenge.Gbx"
+challenge = local / f"tmnf/app/GameData/Tracks/Campaigns/Nations/White/{name}-{title(name)}.Challenge.Gbx"
 header, *events = (assets / "ghost-0.txt").read_text().splitlines()
 # The exporter samples before integration. Include the final post-finish pose.
 ticks = int(header.split()[-1]) // 10 + 1

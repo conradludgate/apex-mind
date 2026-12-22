@@ -43,11 +43,12 @@ if [ "$mode" = --transfer ]; then
     export TMNF_BUILD_TRACK_CACHE="$src/third_party/build_track_cache"
     dotnet build -c Release "$src/tools/build_track/GbxDump" \
         --source https://nuget.gbx.tools/v3/index.json --source https://api.nuget.org/v3/index.json
-    python3 "$root/extract.py" A02
-    python3 "$root/extract.py" A03
+    for map in A02 A03 A04 A05; do
+        python3 "$root/extract.py" "$map"
+    done
     python3 "$root/transfer.py" "$src"
     cmake --build "$build/native" --target export_viewer_scene --parallel 4
-    for map in A02 A03; do
+    for map in A02 A03 A04 A05; do
         python3 "$root/scene.py" "$build/native/export_viewer_scene" "$map"
     done
 fi

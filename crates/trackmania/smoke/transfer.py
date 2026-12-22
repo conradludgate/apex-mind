@@ -1,4 +1,4 @@
-"""Derive single-checkpoint A02/A03 fixtures from Stadium packs and the A01 car."""
+"""Derive A02–A05 fixtures from Stadium packs and the A01 car."""
 from base64 import b64decode
 from hashlib import sha256
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from extract import title
 
 LOCAL = Path(__file__).resolve().parents[3] / "local"
 GAME = LOCAL / "tmnf/app"
@@ -32,7 +33,7 @@ def waypoints(cache, digest):
     folder = stadium / "ConstructionBlockInfo/ConstructionBlockInfoClassic"
     infos = [node(p) for p in folder.glob("*.json")]
     lookup = {n["id"]: n for n in infos}
-    markers = {}
+    markers = {"Checkpoint": []}
     for block in blocks:
         key = block["name"]
         if key not in TRIGGERS and key != "StadiumRoadMainStartLine":
@@ -43,16 +44,20 @@ def waypoints(cache, digest):
         local = fp.iso_from_bytes(b64decode(info["spawnLocGround" if ground else "spawnLocAir"]))
         spawn = fp.iso_set_mult(local, loc)
         kind = info["wayPointType"]
-        if kind in markers:
+        if kind != "Checkpoint" and kind in markers:
             raise ValueError("expected exactly one of each waypoint")
         if kind == "Start":
             markers[kind] = (spawn, block)
         else:
             tree = node(stadium / f"Media/Solid/Road/{TRIGGERS[key]}/Trigger.Solid.Gbx.json")["tree"]
             box = b64decode(tree["surface"]["box"])
-            trigger = struct.pack("<4I24s24fII", 0, block["index"], 1 if kind == "Finish" else 2,
+            index = len(markers["Checkpoint"]) if kind == "Checkpoint" else 0
+            trigger = struct.pack("<4I24s24fII", index, block["index"], 1 if kind == "Finish" else 2,
                                   tree["flags"], box, *loc, *spawn, info["noRespawn"], 0)
-            markers[kind] = (spawn, trigger)
+            if kind == "Checkpoint":
+                markers[kind].append((spawn, trigger))
+            else:
+                markers[kind] = (spawn, trigger)
 
     return markers
 
@@ -64,12 +69,12 @@ def stadium_car(spawn, direction, digest):
     if header[2:5] != (4, len(vehicle), 320) or vehicle[288:320] != sha256(
             (WHITE / "A01-Race.Challenge.Gbx").read_bytes()).digest():
         raise ValueError("expected the pinned A01 Stadium car")
-    # Only the two cardinal start directions used by these challenges.
-    quat = {0: (1., 0., 0., 0.), 1: (sqrt(.5), 0., -sqrt(.5), 0.)}[direction]
+    quat = {0: (1., 0., 0., 0.), 1: (sqrt(.5), 0., -sqrt(.5), 0.),
+            3: (sqrt(.5), 0., sqrt(.5), 0.)}[direction]
     dyna, params, live = header[29:32]
     inertia = struct.unpack_from("<9f", vehicle, params + 4)
     # The body inverse inertia is diagonal. A quarter turn swaps X and Z.
-    if direction == 1:
+    if direction in (1, 3):
         inertia = inertia[::-1]
     # Update the saved CHmsDyna temporary state, live state and model pose.
     for offset in (dyna + 0x274, live):
@@ -82,24 +87,29 @@ def stadium_car(spawn, direction, digest):
 
 def route_image(markers, hashes, state):
     spawn, start = markers["Start"]
-    cp, checkpoint = markers["Checkpoint"]
+    checkpoints = markers["Checkpoint"]
     end, finish = markers["Finish"]
-    # The v3 sections are metadata, start, checkpoint, finish and reference.
-    # Three straight-line anchors suffice for trigger timing. These chords
-    # cannot measure progress along the road.
-    a, b, c = spawn[9:], cp[9:], end[9:]
-    total = dist(a, b)
-    route = bytearray(928)
+    # v3 uses one anchor per waypoint. These chords cannot measure road progress.
+    points = [spawn[9:], *(pose[9:] for pose, _ in checkpoints), end[9:]]
+    count = len(checkpoints)
+    finish_offset = 568 + 144 * count
+    reference = finish_offset + 144
+    route = bytearray(reference + 24 * len(points))
     struct.pack_into("<8sIIIIQ", route, 0, b"TMNFROU1", 3, 0x12345678, 224, 5, len(route))
     route[32:96] = hashes
-    sections = [(224, 1, 64), (288, 1, 276), (568, 1, 144), (712, 1, 144), (856, 3, 24)]
+    sections = [(224, 1, 64), (288, 1, 276), (568, count, 144),
+                (finish_offset, 1, 144), (reference, len(points), 24)]
     for i, section in enumerate(sections):
         struct.pack_into("<QII", route, 96 + 16 * i, *section)
-    struct.pack_into("<8I4Q", route, 224, 1, 1, 1, 3, 2, 2, 0, 3, 288, 568, 712, 856)
+    struct.pack_into("<8I4Q", route, 224, 1, count, 1, len(points), count + 1,
+                     count + 1, 0, len(points), 288, 568, finish_offset, reference)
     struct.pack_into("<12f172sII12f", route, 288, *spawn, state, start["index"], 0, *spawn)
-    route[568:856] = checkpoint + finish
-    for i, (pos, length) in enumerate([(a, 0.), (b, total), (c, total + dist(b, c))]):
-        struct.pack_into("<5fI", route, 856 + 24 * i, *pos, length, 8., int(i > 0))
+    route[568:reference] = b"".join(trigger for _, trigger in checkpoints) + finish
+    length = 0.
+    for i, pos in enumerate(points):
+        if i:
+            length += dist(points[i - 1], pos)
+        struct.pack_into("<5fI", route, reference + 24 * i, *pos, length, 8., min(i, count))
     route[176:208] = sha256(route[224:]).digest()
     return route
 
@@ -109,7 +119,7 @@ def prepare(src, name):
     sys.path.insert(0, str(builder))
 
     output = LOCAL / name.lower()
-    challenge = WHITE / f"{name}-Race.Challenge.Gbx"
+    challenge = WHITE / f"{name}-{title(name)}.Challenge.Gbx"
     digest = sha256(challenge.read_bytes()).digest()
     subprocess.run([sys.executable, builder / "build_track.py", challenge,
                     "--packs", GAME / "Packs", "-o", output / f"{name}.tmnftrack"], check=True)
@@ -123,5 +133,5 @@ def prepare(src, name):
 
 
 if __name__ == "__main__":
-    for name in ("A02", "A03"):
+    for name in ("A02", "A03", "A04", "A05"):
         prepare(Path(sys.argv[1]).resolve(), name)

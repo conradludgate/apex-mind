@@ -21,8 +21,9 @@ def simulate(name, keys, lateral=0, speed=0):
 def check_lap(name, path):
     header, *events = path.read_text().splitlines()
     expected = list(map(int, header.split()))
-    if len(expected) == 2:
-        expected.insert(1, 0)  # Fixed-size message reserves two checkpoint slots.
+    # Fixed-size message reserves two checkpoint slots even for A04.
+    *checkpoints, finish = expected
+    expected = checkpoints + [0] * (2 - len(checkpoints)) + [finish]
     keys = bytearray(expected[-1] // 10)
     for event in events:
         ms, bit, down = map(int, event.split())
@@ -53,7 +54,8 @@ def check_start(name, forward):
 
 
 if __name__ == "__main__":
-    for name, forward in {"a01": (1, 0), "a02": (-1, 0), "a03": (0, 1)}.items():
+    for name, forward in {"a01": (1, 0), "a02": (-1, 0), "a03": (0, 1),
+                          "a04": (-1, 0), "a05": (1, 0)}.items():
         for index in range(4):
             check_lap(name, ROOT / "local" / name / f"ghost-{index}.txt")
         check_start(name, forward)
