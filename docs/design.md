@@ -393,3 +393,63 @@ CNN uses a fixed asphalt filter. The standard A02 recording shows a collision
 with a barrier before the checkpoint. A controlled comparison would be needed
 to attribute the failure to surface recognition. Keep these runs as evaluation
 data and reserve new maps and seeds for testing if training changes.
+
+### Three-map imitation
+
+Combine the original A01 corpus with 53 digital TMNF Exchange runs apiece
+on [A02](../crates/trackmania/smoke/a02-tmx.txt) (15.710–23.970 s) and
+[A03](../crates/trackmania/smoke/a03-tmx.txt) (18.470–57.360 s). Sample
+across leaderboard ranks and oversample the slower end. Verify every
+original lap against its splits and finish before using it. Apply the A01
+validation split independently on each map. Keep A04-Acrobatic and A05-Race
+out of the dataset. Their campaign ghosts test the simulator.
+
+Use seeds 101, 102 and 103 in map order. Draw one lateral offset within
+±0.30 m and a forward speed in 0–0.50 m/s per training lap. Replay the
+same keys from that state. Allow up to 500 ms extra with the final mask held
+to detect a late finish. Stop labels at the earlier of the recording end and
+the simulated finish, with the usual 100 ms lookahead. If the keys fail to
+finish, use the original trajectory. This favours perturbations that need
+little correction. It supplies no demonstration of recovery from a mistake.
+
+Keep the camera fixed throughout each lap. Use pitch slopes 0.70, 0.74
+or 0.78 (35.0°, 36.5° or 38.0° down), keeping position and field of view
+fixed. The three views contributed 66, 57 and 40 training laps respectively.
+Validation uses standard starts and the middle view.
+
+| Map | Training laps | Perturbed starts kept | Training frames | Validation frames |
+| --- | ---: | ---: | ---: | ---: |
+| A01 | 73 | 8 | 99,106 | 26,606 |
+| A02 | 45 | 8 | 37,899 | 10,346 |
+| A03 | 45 | 15 | 42,991 | 13,301 |
+
+Train the shared CNN from scratch with the A01 architecture, neutral
+strategy, six epochs and steering gain 1.5. Use the final epoch for all
+drives. The policy receives no track ID or spawn parameters.
+
+On 50,253 validation frames the final model matched 77.0% of key masks
+and 50.1% on steering frames. Validation cross entropy was lowest at epoch
+two (0.865 versus 0.942 at epoch six). Training cross entropy ended at
+0.470, suggesting some overfitting. These metrics measure imitation on
+the three known tracks.
+
+The following Radeon 890M runs use the same 16 random starts per map as
+the A01 experiment (eight per seed, 42 and 12345). Each camera column
+shows one standard start. Random starts use the middle pitch only.
+
+| Map | 35° | 36.5° | 38° | Random starts finishing | Median of finishes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A01 | DNF | DNF | DNF | 1/16 | 27.780 s |
+| A02 | DNF | DNF | 16.500 s | 4/16 | 20.355 s |
+| A03 | 25.590 s | 24.470 s | 23.350 s | 16/16 | 23.435 s |
+| A04 | DNF | DNF | DNF | 0/16 | — |
+| A05 | DNF | DNF | DNF | 0/16 | — |
+
+The original A01 model also timed out on both unseen tracks for the
+standard and 16 random starts at the middle pitch. The shared model
+reached A05's first checkpoint once and never reached its second. A04
+has no intermediate checkpoint. In the standard recordings the car left
+the A04 platform and ran into a barrier on A05. On familiar tracks, A02
+and A03 finish rates improved while A01 fell from five finishes to one.
+The data mix and augmentations changed together, so these runs cannot
+isolate their individual effects.

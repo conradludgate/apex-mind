@@ -32,10 +32,13 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     let (name, rest) = match args.split_first() {
         Some((flag, rest)) if flag == "--cnn" => (Some("cnn"), rest),
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
+        Some((flag, rest)) if flag == "--multi" => (Some("multi"), rest),
         _ => (None, args),
     };
     let (map, rest) = match rest.split_first() {
-        Some((flag, rest)) if matches!(flag.as_str(), "a02" | "a03") => (flag.as_str(), rest),
+        Some((flag, rest)) if matches!(flag.as_str(), "a02" | "a03" | "a04" | "a05") => {
+            (flag.as_str(), rest)
+        }
         _ => ("a01", rest),
     };
     let assets = dir.join("..").join(map);
@@ -45,7 +48,8 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx] [a02 | a03] [--record | --watch]".into(),
+                "usage: a01 --drive [--cnn | --tmx | --multi] [a02..a05] [--record | --watch]"
+                    .into(),
             );
         }
     };
@@ -93,8 +97,10 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
             },
         )
     })?;
-    if map == "a01" {
+    if matches!(map, "a01" | "a05") {
         println!("Checkpoint 1, checkpoint 2, finish (ms, zero if missed) {splits:?}");
+    } else if map == "a04" {
+        println!("A04 finish (ms, zero if missed) {}", splits[2]);
     } else {
         println!(
             "{map} checkpoint and finish (ms, zero if missed) [{}, {}]",
@@ -120,16 +126,28 @@ fn start(seed: &mut u64) -> (f32, f32) {
 
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
-        return Err("usage: a01 --evaluate a01|a02|a03 COUNT SEED [--chase]".into());
+        return Err(
+            "usage: a01 --evaluate MAP COUNT SEED [--multi] [--chase | --low | --high]".into(),
+        );
     };
-    let chase = options == ["--chase"];
-    if !matches!(map.as_str(), "a01" | "a02" | "a03") || (!options.is_empty() && !chase) {
+    let (model_path, options) = match options {
+        [flag, rest @ ..] if flag == "--multi" => ("multi.json", rest),
+        _ => ("tmx.json", options),
+    };
+    let (camera, pitch) = match options {
+        [] => ("elevated", 0.),
+        [s] if s == "--chase" => ("chase", 0.),
+        [s] if s == "--low" => ("low", -0.04),
+        [s] if s == "--high" => ("high", 0.04),
+        _ => return Err("invalid camera".into()),
+    };
+    if !matches!(map.as_str(), "a01" | "a02" | "a03" | "a04" | "a05") {
         return Err("invalid map or camera".into());
     }
     let count = count.parse::<u32>()?;
     let mut seed = seed.parse::<u64>()?;
     let vertices = geometry(&dir.join("..").join(map))?;
-    let render = renderer(&vertices, !chase)?;
+    let render = super::camera_renderer(&vertices, camera != "chase", pitch)?;
     println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms");
     for trial in 0..=count {
         let (x, v) = if trial == 0 {
@@ -137,7 +155,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         } else {
             start(&mut seed)
         };
-        let mut model = super::imitation::Cnn::load(&dir.join("tmx.json"))?;
+        let mut model = super::imitation::Cnn::load(&dir.join(model_path))?;
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -152,8 +170,12 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
                 )
             },
         )?;
-        let camera = if chase { "chase" } else { "elevated" };
-        let cp2 = if map == "a01" {
+        let first = if map == "a04" {
+            String::new()
+        } else {
+            first.to_string()
+        };
+        let cp2 = if matches!(map.as_str(), "a01" | "a05") {
             second.to_string()
         } else {
             String::new()
@@ -255,7 +277,11 @@ fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
             .try_into()
             .map_err(|_| "expected three ghost fields")?)
     };
-    let expected = triple(lines.next().ok_or("empty ghost")?)?;
+    let header = lines.next().ok_or("empty ghost")?;
+    let expected = match header.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [cp, finish] => [cp.parse()?, 0, finish.parse()?],
+        _ => triple(header)?,
+    };
     let mut keys = vec![0; expected[2] as usize / TICK_MS];
     for line in lines {
         let [ms, key, down] = triple(line)?;
@@ -275,29 +301,120 @@ fn ghost(data: &str) -> RenderResult<([u32; 3], Vec<u8>)> {
     Ok((expected, keys))
 }
 
+// Collect poses before rendering so failed perturbations never become labels.
+fn replay(
+    dir: &Path,
+    map: &str,
+    keys: &[u8],
+    offset: (f32, f32),
+) -> RenderResult<(Vec<[f32; 8]>, [u32; 3])> {
+    let (x, v) = offset;
+    simulate(
+        dir,
+        &[map, &x.to_string(), &v.to_string()],
+        |mut actions, mut states| {
+            let mut frames = Vec::new();
+            for (tick, &mask) in keys.iter().enumerate() {
+                let (pose, splits) = observe(&mut states)?;
+                if splits[2] != 0 {
+                    return Ok((frames, splits));
+                }
+                if tick % FRAME_TICKS == 0 {
+                    frames.push(pose);
+                }
+                actions.write_all(&[mask])?;
+            }
+            Ok((frames, observe(&mut states)?.1))
+        },
+    )
+}
+
+fn samples(
+    frames: &[[f32; 8]],
+    keys: &[u8],
+    finish_ms: u32,
+    render: &impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>,
+) -> RenderResult<Vec<u8>> {
+    let end = keys.len().min(finish_ms as usize / TICK_MS);
+    let labels = keys[..end].iter().skip(DELAY_TICKS).step_by(FRAME_TICKS);
+    let mut data = Vec::with_capacity(labels.len() * 801);
+    for (pose, label) in frames.iter().zip(labels) {
+        data.push(*label);
+        data.extend_from_slice(&super::imitation::image(&render(pose)?));
+    }
+    Ok(data)
+}
+
+pub fn multi(dir: &Path, map: &str) -> RenderResult<()> {
+    let mut seed = match map {
+        "a01" => 101,
+        "a02" => 102,
+        "a03" => 103,
+        _ => return Err("training maps are a01, a02 and a03".into()),
+    };
+    let assets = dir.join("..").join(map);
+    let output = assets.join("multi");
+    fs::create_dir_all(&output)?;
+    let vertices = geometry(&assets)?;
+    let views = [-0.04, 0., 0.04]
+        .map(|pitch| super::camera_renderer(&vertices, true, pitch))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let manifest = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("smoke/{map}-tmx.txt")),
+    )?;
+    let ghosts = (0..4).map(|i| (format!("ghost-{i}"), i == 2));
+    let exchange = manifest.lines().enumerate().map(|(i, line)| {
+        let (id, _) = line.split_once(' ').expect("replay id and time");
+        (format!("tmx/{id}"), i % 5 == 2)
+    });
+    for (name, held_out) in ghosts.chain(exchange) {
+        let (expected, keys) = ghost(&fs::read_to_string(assets.join(format!("{name}.txt")))?)?;
+        let (mut frames, actual) = replay(dir, map, &keys, (0., 0.))?;
+        if actual != expected {
+            return Err(format!("{name}: {actual:?} expected {expected:?}").into());
+        }
+        let mut finish = actual[2];
+        let mut offset = (0., 0.);
+        let mut view = 1;
+        if !held_out {
+            let (x, v) = start(&mut seed);
+            view = ((seed >> 32) % 3) as usize;
+            let attempt = (x * 0.4, v * 0.1);
+            // Allow a slightly later finish with the last keys held. The
+            // labels below still stop at the end of the original recording.
+            let mut extended = keys.clone();
+            extended.resize(keys.len() + 500 / TICK_MS, *keys.last().ok_or("empty lap")?);
+            let (poses, splits) = replay(dir, map, &extended, attempt)?;
+            if splits[2] != 0 {
+                frames = poses;
+                finish = splits[2];
+                offset = attempt;
+            }
+        }
+        let samples = samples(&frames, &keys, finish, &views[view])?;
+        let id = name.trim_start_matches("tmx/");
+        fs::write(output.join(format!("{id}.samples")), &samples)?;
+        println!(
+            "{map},{id},{held_out},{},{},{view},{}",
+            offset.0,
+            offset.1,
+            samples.len() / 801
+        );
+    }
+    Ok(())
+}
+
 pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
     let vertices = geometry(dir)?;
     let render = renderer(&vertices, true)?;
     for name in names {
         let (expected, keys) = ghost(&fs::read_to_string(dir.join(format!("{name}.txt")))?)?;
-        let mut samples = Vec::new();
-        simulate(dir, &[], |mut actions, mut states| {
-            for (tick, &mask) in keys.iter().enumerate() {
-                let (pose, _) = observe(&mut states)?;
-                if tick % FRAME_TICKS == 0
-                    && let Some(&label) = keys.get(tick + DELAY_TICKS)
-                {
-                    samples.push(label);
-                    samples.extend_from_slice(&super::imitation::image(&render(&pose)?));
-                }
-                actions.write_all(&[mask])?;
-            }
-            let (_, actual) = observe(&mut states)?;
-            if actual != expected {
-                return Err(format!("{name} splits {actual:?} expected {expected:?}").into());
-            }
-            Ok(())
-        })?;
+        let (frames, actual) = replay(dir, "a01", &keys, (0., 0.))?;
+        if actual != expected {
+            return Err(format!("{name} splits {actual:?} expected {expected:?}").into());
+        }
+        let samples = samples(&frames, &keys, actual[2], &render)?;
         println!("{name} {expected:?} ms, {} examples", samples.len() / 801);
         fs::write(dir.join(format!("{name}.samples")), samples)?;
     }
@@ -319,6 +436,23 @@ mod tests {
             assert!((-0.75..0.75).contains(&lateral));
             assert!((0.0..5.0).contains(&speed));
         }
+    }
+
+    #[test]
+    fn single_checkpoint_and_augmented_finish_alignment() {
+        let (expected, keys) = ghost("80 160\n101 1 1\n121 4 1\n141 8 1").unwrap();
+        assert_eq!(expected, [80, 0, 160]);
+        let frames = [[0.; 8]; 10];
+        let labels = |finish| {
+            samples(&frames, &keys, finish, &|_| Ok(Vec::new()))
+                .unwrap()
+                .into_iter()
+                .step_by(801)
+                .collect::<Vec<_>>()
+        };
+        assert!(labels(100).is_empty());
+        assert_eq!(labels(130), [1, 5]);
+        assert_eq!(labels(200), [1, 5, 13]);
     }
 
     #[test]

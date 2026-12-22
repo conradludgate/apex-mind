@@ -1,4 +1,4 @@
-"""CPU behaviour cloning for the Rust A01 example. Requires NumPy."""
+"""CPU behaviour cloning for the Rust Trackmania example. Requires NumPy."""
 import argparse
 import json
 from pathlib import Path
@@ -104,6 +104,18 @@ def split(exchange):
     return training, validation
 
 
+def multi_split():
+    training, validation = [], []
+    for name in ("a01", "a02", "a03"):
+        manifest = Path(__file__).with_name("smoke") / f"{name}-tmx.txt"
+        ids = [int(row.split()[0]) for row in manifest.read_text().splitlines()]
+        train, valid = split(ids)
+        cache = ROOT.parent / name / "multi"
+        training.extend(cache / p.name for p in train)
+        validation.extend(cache / p.name for p in valid)
+    return training, validation
+
+
 def load(paths):
     images, keys = zip(*(lap(path) for path in paths))
     return np.concatenate(images), np.concatenate(keys)
@@ -121,19 +133,23 @@ def save(path, params, images, steering_gain):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--multi", action="store_true", help="use augmented A01–A03 samples")
+    source.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
     parser.add_argument("--epochs", type=int)
     parser.add_argument("--steering-gain", type=float, help="scale digital steering demand")
     args = parser.parse_args()
-    epochs = args.epochs if args.epochs is not None else (6 if args.tmx else 12)
+    expanded = args.tmx or args.multi
+    epochs = args.epochs if args.epochs is not None else (6 if expanded else 12)
     if epochs < 1:
         parser.error("epochs must be positive")
-    gain = args.steering_gain if args.steering_gain is not None else (1.5 if args.tmx else 1.0)
+    gain = args.steering_gain if args.steering_gain is not None else (1.5 if expanded else 1.0)
     if not np.isfinite(gain) or gain <= 0:
         parser.error("steering gain must be positive and finite")
     manifest = Path(__file__).with_name("smoke") / "a01-tmx.txt"
     exchange = [int(line.split()[0]) for line in manifest.read_text().splitlines()] if args.tmx else []
-    training, held_out = split(exchange)
+    training, held_out = multi_split() if args.multi else split(exchange)
+    model = "multi" if args.multi else "tmx" if args.tmx else "cnn"
     images, keys = load(training)
     validation, labels = load(held_out)
     print(f"Training on {len(training)} laps, validating on {len(held_out)}")
@@ -143,10 +159,10 @@ def main():
     y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
     for epoch, params in train(x, y, np.random.default_rng(42), epochs):
         report(f"validation epoch {epoch}", predict(params, validation), labels)
-        if args.tmx:
-            save(ROOT / f"tmx/epoch-{epoch}.json", params, images, gain)
+        if expanded:
+            save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain)
     report("train", predict(params, images), keys)
-    save(ROOT / ("tmx.json" if args.tmx else "cnn.json"), params, images, gain)
+    save(ROOT / f"{model}.json", params, images, gain)
 
 
 if __name__ == "__main__":

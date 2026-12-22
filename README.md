@@ -177,10 +177,10 @@ The campaign-only model and recordings use separate paths.
 ## Test starts, cameras and unseen tracks
 
 Use the A01 Exchange model above. Rebuild the native helper with
-`./crates/trackmania/smoke/run.sh --live` for A01 alone. To include A02 and
-A03, use `--transfer` instead. It needs the A01 fixtures, the original game
+`./crates/trackmania/smoke/run.sh --live` for A01 alone. To include A02 through
+A05, use `--transfer` instead. It needs the A01 fixtures, the original game
 packs, .NET 10 SDK, and Python with pygbx and python-lzo. The build restores
-the pinned GBX helper, prepares the two extra maps and verifies the twelve
+the pinned GBX helper, prepares the four extra maps and verifies the twenty
 campaign ghosts. See [fixture limitations](crates/trackmania/smoke/A01.md#transfer-fixtures).
 
 ```sh
@@ -196,8 +196,8 @@ The arguments after `--evaluate` are the map, number of random starts and
 seed. Trial zero is an extra standard run. Use the same seed for matched
 lateral offsets (±0.75 m) and forward speeds (0–5 m/s). CSV output includes
 the actual start parameters and split times. A zero time means a missed
-gate or finish within 60 simulated seconds. A blank second checkpoint means
-the map has only one. Timeouts count as evaluation results. Simulator and
+gate or finish within 60 simulated seconds. Blank checkpoint columns indicate
+gates absent from that map. Timeouts count as evaluation results. Simulator and
 renderer errors stop the batch.
 
 Use `--chase` in evaluation to change what the CNN sees. For a lower
@@ -211,3 +211,36 @@ target/release/examples/a01 --drive --tmx a03 --watch
 
 This writes 50 Hz frames and the key trace to `local/a03/tmx-drive.chase/`.
 Use `--record` instead to save the policy frames in `local/a03/tmx-drive/`.
+
+## Train on A01–A03 and test on A04–A05
+
+Prepare the five scenes and live helper with `--transfer` above. Use the
+same replay parser dependencies as for A01. The manifests include keyboard
+runs from [A02](https://tmnf.exchange/trackshow/2236) and
+[A03](https://tmnf.exchange/trackshow/2239) on TMNF Exchange.
+
+```sh
+cargo build --locked --release --example a01
+for map in a01 a02 a03; do
+    python3 crates/trackmania/smoke/extract.py tmx --map "$map"
+    target/release/examples/a01 --dataset --multi "$map"
+done
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python3 crates/trackmania/train.py --multi
+for map in a01 a02 a03 a04 a05; do
+    target/release/examples/a01 --evaluate "$map" 8 42 --multi
+    target/release/examples/a01 --evaluate "$map" 8 12345 --multi
+done
+```
+
+Each export prints the map, replay ID, validation flag, actual lateral
+offset and speed, camera index (0–2) and sample count as CSV. Samples live
+in each map's `multi/` directory. Regenerate all three after changing a
+manifest, the view, timing or augmentation. The trainer writes checkpoints
+under `local/a01/multi/` and the shared model to `local/a01/multi.json`.
+Omitting `--multi` from evaluation loads the original A01 Exchange model.
+
+Add `--low` or `--high` after `--multi` in evaluation to use a slightly
+shallower or steeper pitch. For a spectator recording run
+`target/release/examples/a01 --drive --multi a05 --watch`. The policy
+keeps its usual elevated view. See the [experiment](docs/design.md#three-map-imitation)
+for how starts are selected and held-out maps are evaluated.

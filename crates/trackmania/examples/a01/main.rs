@@ -58,6 +58,12 @@ fn main() -> RenderResult<()> {
     if args.first().is_some_and(|s| s == "--evaluate") {
         return live::evaluate(&dir, &args[1..]);
     }
+    if let [command, mode, map] = args.as_slice()
+        && command == "--dataset"
+        && mode == "--multi"
+    {
+        return live::multi(&dir, map);
+    }
     if args == ["--dataset"] {
         let names = (0..4).map(|i| format!("ghost-{i}")).collect::<Vec<_>>();
         return live::dataset(&dir, &names);
@@ -114,6 +120,14 @@ fn renderer(
     vertices: &[[f32; 4]],
     elevated: bool,
 ) -> RenderResult<impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>> {
+    camera_renderer(vertices, elevated, 0.)
+}
+
+fn camera_renderer(
+    vertices: &[[f32; 4]],
+    elevated: bool,
+    pitch: f64,
+) -> RenderResult<impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>> {
     let count = vertices.len() as u32;
     let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
@@ -127,7 +141,7 @@ fn renderer(
             module: &shader,
             entry_point: None,
             compilation_options: gpu::PipelineCompilationOptions {
-                constants: &[("elevated", f64::from(elevated))],
+                constants: &[("elevated", f64::from(elevated)), ("pitch", pitch)],
                 ..Default::default()
             },
             buffers: &[Some(gpu::VertexBufferLayout {

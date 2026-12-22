@@ -20,6 +20,20 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(len(training) + len(validation), 4 + len(ids))
         self.assertEqual(validation[1:], [train.ROOT / f"tmx/{i}.samples" for i in ids[2::5]])
 
+    def test_multi_split_keeps_validation_and_unseen_tracks_out(self):
+        training, validation = train.multi_split()
+        all_paths = training + validation
+        self.assertEqual(len(all_paths), len(set(all_paths)))
+        self.assertEqual({p.parent.parent.name for p in all_paths}, {"a01", "a02", "a03"})
+        for name in ("a01", "a02", "a03"):
+            manifest = Path(train.__file__).with_name("smoke") / f"{name}-tmx.txt"
+            rows = [tuple(map(int, line.split())) for line in manifest.read_text().splitlines()]
+            self.assertEqual(rows, sorted(rows, key=lambda row: row[1]))
+            cache = train.ROOT.parent / name / "multi"
+            expected = [cache / "ghost-2.samples"] + [cache / f"{i}.samples" for i, _ in rows[2::5]]
+            self.assertEqual([p for p in validation if p.parent == cache], expected)
+            self.assertEqual(sum(p.parent == cache for p in all_paths), len(rows) + 4)
+
     def test_history_resets_between_laps(self):
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
