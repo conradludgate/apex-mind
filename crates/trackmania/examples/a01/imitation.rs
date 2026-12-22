@@ -31,6 +31,8 @@ struct Model {
     drift_check: Option<[f32; 4]>,
     embeddings: Option<BTreeMap<Goal, Vec<f32>>>,
     tokens: Option<Vec<Vec<f32>>>,
+    #[serde(default)]
+    independent_tokens: bool,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -80,7 +82,7 @@ pub enum Goal {
 
 impl Goal {
     // These slots share reflection rules, not meanings, across vocabularies.
-    const SLOTS: [Self; 6] = [
+    pub const SLOTS: [Self; 6] = [
         Self::Neutral,
         Self::Straight,
         Self::Left,
@@ -88,18 +90,6 @@ impl Goal {
         Self::DriftLeft,
         Self::DriftRight,
     ];
-
-    pub fn token(name: &str) -> RenderResult<Self> {
-        match name {
-            "neutral" => Ok(Self::Neutral),
-            "token-1" => Ok(Self::SLOTS[1]),
-            "token-2" => Ok(Self::SLOTS[2]),
-            "token-3" => Ok(Self::SLOTS[3]),
-            "token-4" => Ok(Self::SLOTS[4]),
-            "token-5" => Ok(Self::SLOTS[5]),
-            _ => Err("expected neutral or token-1 through token-5".into()),
-        }
-    }
 
     pub fn parse(name: &str) -> RenderResult<Self> {
         Ok(match name {
@@ -162,25 +152,45 @@ fn strategies(table: Option<&BTreeMap<Goal, Vec<f32>>>) -> RenderResult<Strategi
     Ok(rows)
 }
 
+fn token_rows(tokens: Vec<Vec<f32>>, size: usize) -> RenderResult<Vec<[f32; 256]>> {
+    if tokens.len() != size + 1 || tokens[0] != [0.; 256] {
+        return Err("invalid token count or silence row".into());
+    }
+    tokens
+        .into_iter()
+        .map(|row| {
+            if !row.iter().all(|x| x.is_finite()) {
+                return Err("non-finite token embedding".into());
+            }
+            row.try_into().map_err(|_| "invalid token width".into())
+        })
+        .collect()
+}
+
 pub struct Cnn {
-    strategies: Strategies,
+    strategies: Vec<[f32; 256]>,
     model: Model,
     history: VecDeque<[u8; 800]>,
     residual: f32,
 }
 
 impl Cnn {
-    pub fn load(path: &Path) -> RenderResult<Self> {
+    pub fn load(path: &Path, size: Option<usize>) -> RenderResult<Self> {
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if let Some(tokens) = model.tokens.take() {
-            if tokens.len() != Goal::SLOTS.len()
-                || model.embeddings.is_some()
-                || model.drift_check.is_none()
-            {
+        if model.independent_tokens != size.is_some() {
+            return Err("incompatible vocabulary mode".into());
+        }
+        let strategies = if let Some(tokens) = model.tokens.take() {
+            if model.embeddings.is_some() || model.drift_check.is_none() {
                 return Err("invalid vocabulary checkpoint".into());
             }
-            model.embeddings = Some(Goal::SLOTS.into_iter().zip(tokens).collect());
-        }
+            token_rows(tokens, size.unwrap_or(5))?
+        } else {
+            if size.is_some() {
+                return Err("missing token table".into());
+            }
+            strategies(model.embeddings.as_ref())?.to_vec()
+        };
         if model.weights.each_ref().map(Vec::len)
             != [32 * 8, 8, (171 * 8 + 256) * 32, 32, 32 * 4, 4]
             || model.check.len() != 1600
@@ -193,7 +203,6 @@ impl Cnn {
         {
             return Err("invalid steering gain".into());
         }
-        let strategies = strategies(model.embeddings.as_ref())?;
         let (previous, now) = model.check.split_at(800);
         let logits = model.predict(now, previous, &[0.; 256]);
         if logits
@@ -220,26 +229,28 @@ impl Cnn {
             residual: 0.,
         })
     }
-    pub fn keys(&mut self, pixels: &[u8], goal: Goal) -> u8 {
+    pub fn keys(&mut self, pixels: &[u8], slot: usize) -> u8 {
         let now = image(pixels);
         let previous = self.history.front().unwrap_or(&now);
-        let logits = self
-            .model
-            .predict(&now, previous, &self.strategies[goal as usize]);
-        // Average mirrored logits with left and right swapped back.
-        let flip = |frame: &[u8; 800]| {
-            let mut frame = *frame;
-            for row in frame.as_chunks_mut::<40>().0 {
-                row.reverse();
-            }
-            frame
+        let logits = self.model.predict(&now, previous, &self.strategies[slot]);
+        // Independent IDs have no defined mirror partner.
+        let logits = if self.model.independent_tokens {
+            logits
+        } else {
+            let flip = |frame: &[u8; 800]| {
+                let mut frame = *frame;
+                for row in frame.as_chunks_mut::<40>().0 {
+                    row.reverse();
+                }
+                frame
+            };
+            let mirror = self.model.predict(
+                &flip(&now),
+                &flip(previous),
+                &self.strategies[Goal::SLOTS[slot].mirrored() as usize],
+            );
+            std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5)
         };
-        let mirror = self.model.predict(
-            &flip(&now),
-            &flip(previous),
-            &self.strategies[goal.mirrored() as usize],
-        );
-        let logits: [f32; 4] = std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5);
         if self.history.len() == 5 {
             self.history.pop_front();
         }
@@ -263,6 +274,17 @@ impl Cnn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn independent_tables_include_silence_and_exactly_the_requested_slots() {
+        let mut rows = vec![vec![0.; 256]; 129];
+        rows[128][0] = 1.;
+        assert_eq!(token_rows(rows.clone(), 128).unwrap()[128][0], 1.);
+        assert!(token_rows(rows.clone(), 64).is_err());
+        rows[128].pop();
+        assert!(token_rows(rows, 128).is_err());
+        assert!(token_rows(vec![vec![1.; 256]; 6], 5).is_err());
+    }
 
     #[test]
     fn mirroring_keeps_style_and_reverses_direction() {

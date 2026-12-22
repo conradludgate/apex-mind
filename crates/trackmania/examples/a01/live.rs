@@ -41,17 +41,43 @@ fn campaign(name: &str) -> Option<(usize, bool)> {
         })
 }
 
+fn vocabulary_size(name: &str) -> Option<usize> {
+    match name.strip_prefix("vocab-")? {
+        n @ ("5" | "16" | "32" | "64" | "128") => n.parse().ok(),
+        _ => None,
+    }
+}
+
+fn token(name: &str, size: usize) -> RenderResult<usize> {
+    if name == "neutral" {
+        return Ok(0);
+    }
+    let id = name
+        .strip_prefix("token-")
+        .and_then(|n| n.parse().ok())
+        .filter(|n| (1..=size).contains(n))
+        .ok_or("token outside vocabulary")?;
+    Ok(id)
+}
+
+fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
+    if let [flag, rest @ ..] = args
+        && let Some(name) = flag.strip_prefix("--")
+        && (matches!(
+            name,
+            "multi" | "pool" | "intent" | "learned" | "vocabulary" | "control"
+        ) || vocabulary_size(name).is_some())
+    {
+        return (Some(name), rest);
+    }
+    (None, args)
+}
+
 pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
     let (name, rest) = match args.split_first() {
         Some((flag, rest)) if flag == "--cnn" => (Some("cnn"), rest),
         Some((flag, rest)) if flag == "--tmx" => (Some("tmx"), rest),
-        Some((flag, rest)) if flag == "--multi" => (Some("multi"), rest),
-        Some((flag, rest)) if flag == "--pool" => (Some("pool"), rest),
-        Some((flag, rest)) if flag == "--intent" => (Some("intent"), rest),
-        Some((flag, rest)) if flag == "--learned" => (Some("learned"), rest),
-        Some((flag, rest)) if flag == "--vocabulary" => (Some("vocabulary"), rest),
-        Some((flag, rest)) if flag == "--control" => (Some("control"), rest),
-        _ => (None, args),
+        _ => model_option(args),
     };
     let (map, rest) = match rest.split_first() {
         Some((flag, rest)) if campaign(flag).is_some() => (flag.as_str(), rest),
@@ -65,7 +91,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -78,15 +104,15 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         None
     };
     let mut model = name
-        .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json"))))
+        .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json")), vocabulary_size(n)))
         .transpose()?;
     let mut driver = Driver::default();
     let mut recording = name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive"));
     if let Some(Request { start, goal }) = request {
-        if name == Some("vocabulary") {
-            recording.push_str(&format!("-{start}-token-{}", goal as usize));
+        if name == Some("vocabulary") || name.and_then(vocabulary_size).is_some() {
+            recording.push_str(&format!("-{start}-token-{goal}"));
         } else {
-            recording.push_str(&format!("-{start}-{goal:?}"));
+            recording.push_str(&format!("-{start}-{:?}", Goal::SLOTS[goal]));
         }
     }
     let output = assets.join(recording);
@@ -142,7 +168,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
 #[derive(Clone, Copy)]
 struct Request {
     start: usize,
-    goal: Goal,
+    goal: usize,
 }
 
 fn parse_request<'a>(
@@ -151,7 +177,8 @@ fn parse_request<'a>(
 ) -> RenderResult<(Option<Request>, &'a [String])> {
     if let [flag, start, goal, rest @ ..] = args
         && flag == "--request"
-        && matches!(model, Some("intent" | "learned" | "vocabulary"))
+        && (matches!(model, Some("intent" | "learned" | "vocabulary"))
+            || model.and_then(vocabulary_size).is_some())
     {
         let start = start.parse::<usize>()?;
         if start >= 60000 || !start.is_multiple_of(FRAME_TICKS * TICK_MS) {
@@ -161,9 +188,11 @@ fn parse_request<'a>(
             Some(Request {
                 start,
                 goal: if model == Some("vocabulary") {
-                    Goal::token(goal)?
+                    token(goal, 5)?
+                } else if let Some(size) = model.and_then(vocabulary_size) {
+                    token(goal, size)?
                 } else {
-                    Goal::parse(goal)?
+                    Goal::parse(goal)? as usize
                 },
             }),
             rest,
@@ -172,10 +201,10 @@ fn parse_request<'a>(
     Ok((None, args))
 }
 
-fn active_goal(request: Option<Request>, ms: usize) -> Goal {
+fn active_goal(request: Option<Request>, ms: usize) -> usize {
     match request {
         Some(Request { start, goal }) if (start..start + 600).contains(&ms) => goal,
-        _ => Goal::Neutral,
+        _ => 0,
     }
 }
 
@@ -193,20 +222,14 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
-    let (model_path, options) = match options {
-        [flag, rest @ ..] if flag == "--multi" => ("multi.json", rest),
-        [flag, rest @ ..] if flag == "--pool" => ("pool.json", rest),
-        [flag, rest @ ..] if flag == "--intent" => ("intent.json", rest),
-        [flag, rest @ ..] if flag == "--learned" => ("learned.json", rest),
-        [flag, rest @ ..] if flag == "--vocabulary" => ("vocabulary.json", rest),
-        [flag, rest @ ..] if flag == "--control" => ("control.json", rest),
-        _ => ("tmx.json", options),
-    };
-    let (request, options) = parse_request(options, model_path.strip_suffix(".json"))?;
+    let (model, options) = model_option(options);
+    let name = model.unwrap_or("tmx");
+    let model_path = dir.join(format!("{name}.json"));
+    let (request, options) = parse_request(options, Some(name))?;
     let (camera, pitch) = match options {
         [] => ("elevated", 0.),
         [s] if s == "--chase" => ("chase", 0.),
@@ -226,7 +249,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         } else {
             start(&mut seed)
         };
-        let mut model = super::imitation::Cnn::load(&dir.join(model_path))?;
+        let mut model = super::imitation::Cnn::load(&model_path, vocabulary_size(name))?;
         let [first, second, finish] = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -547,10 +570,18 @@ mod tests {
         let args = ["--request", "0", "token-4"].map(String::from);
         assert!(parse_request(&args, Some("learned")).is_err());
         let (request, _) = parse_request(&args, Some("vocabulary")).unwrap();
-        assert_eq!(active_goal(request, 0) as usize, 4);
-        assert_eq!(active_goal(request, 600), Goal::Neutral);
-        assert!(Goal::token("drift-left").is_err());
-        assert!(Goal::token("token-6").is_err());
+        assert_eq!(active_goal(request, 0), 4);
+        assert_eq!(active_goal(request, 600), 0);
+        assert!(token("drift-left", 5).is_err());
+        assert!(token("token-6", 5).is_err());
+        let flags = ["--vocab-128", "--request", "0", "token-128"].map(String::from);
+        let (model, args) = model_option(&flags);
+        assert_eq!(model, Some("vocab-128"));
+        assert!(model_option(&["--vocab-129".into()]).0.is_none());
+        assert!(parse_request(args, Some("vocab-64")).is_err());
+        let (request, _) = parse_request(args, model).unwrap();
+        assert_eq!(active_goal(request, 0), 128);
+        assert_eq!(active_goal(request, 600), 0);
     }
 
     #[test]
@@ -562,7 +593,7 @@ mod tests {
         let mut keyboard = Keyboard::default();
         for tick in 0..80 {
             let goal = active_goal(request, tick * TICK_MS);
-            let key = u8::from(goal == Goal::DriftRight);
+            let key = u8::from(goal == Goal::DriftRight as usize);
             assert_eq!(keyboard.step(tick, key), u8::from((14..74).contains(&tick)));
         }
         let off_grid = ["--request", "10", "left"].map(String::from);

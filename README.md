@@ -332,25 +332,42 @@ seed 42 model. See the [paired results](docs/design.md#learned-manoeuvre-embeddi
 ### Discover a manoeuvre vocabulary
 
 Reuse the same `--dataset --intent` samples and release build. The encoder
-learns from replay motion without reading the named manoeuvres. Try a
-600 ms message three seconds into A03 or omit the request for silence.
+learns from replay motion without reading the named manoeuvres. It chooses
+a discrete message every 600 ms. Train one model and try a message three
+seconds into A03, or omit the request for silence.
 
 ```sh
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-for seed in 42 43 44 45; do
-    python3 crates/trackmania/vocabulary.py --seed "$seed"
-done
-for goal in neutral token-1 token-2 token-3 token-4 token-5; do
-    target/release/examples/a01 --evaluate a03 8 73 --vocabulary --request 3000 "$goal"
-done
-for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
-    target/release/examples/a01 --evaluate "$map" 4 2026 --vocabulary
-done
+python3 crates/trackmania/vocabulary.py --size 64
+target/release/examples/a01 --evaluate a03 8 73 --vocab-64 --request 3000 token-63
 ```
 
-Rust loads the seed 42 policy from `local/a01/vocabulary.json`. Under
-`local/a01/vocabulary/`, inspect `validation.csv` for motion and key use
-per replay window, and `responses.csv` for predictions when changing only
-the message. The directory also contains `train.csv`, the offline encoder
-weights in `encoder.npz` and subdirectories for other seeds. Token numbers
-are specific to each checkpoint. See the [vocabulary results](docs/design.md#discovered-manoeuvre-vocabulary).
+Use matching `--size N` and `--vocab-N` values. Rust loads the seed 42
+policy from `local/a01/vocab-N.json` and accepts `neutral` or `token-1`
+through `token-N`. IDs are specific to each checkpoint. Inspect
+`local/a01/vocab-N/validation.csv` for motion and key use per replay window,
+and `responses.csv` for predictions when changing only the message. The
+directory also contains `train.csv`, offline encoder weights in `encoder.npz`
+and subdirectories for other seeds. The separate `--vocabulary` flag loads
+the original [five-token experiment with reflection pairs](docs/design.md#discovered-manoeuvre-vocabulary)
+from `local/a01/vocabulary.json`.
+
+To reproduce the [size sweep](docs/design.md#vocabulary-size-sweep), run
+all 20 training jobs and generate an interactive report. The report and
+per-seed and per-token CSVs go to `local/evaluation/sweep/`.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+for size in 5 16 32 64 128; do
+    for seed in 42 43 44 45; do
+        python3 crates/trackmania/vocabulary.py --size "$size" --seed "$seed"
+    done
+done
+python3 crates/trackmania/vocabulary_report.py
+for size in 5 16 32 64 128; do
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 4 2026 --vocab-"$size" \
+            > "local/evaluation/sweep/$size-$map.csv"
+    done
+done
+```

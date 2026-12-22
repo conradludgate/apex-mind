@@ -300,6 +300,21 @@ baseline for players with only Nations Forever.
 
 ## Training sequence
 
+The long-term goal is to learn a new game by watching a few examples,
+then improve through self-directed practice. Count demonstrations per
+game, including any used to learn the vocabulary. Count practice separately
+in simulated time so hardware speed cannot change the budget.
+
+For a future small-data test, give both systems the same few demonstrations
+and then stop supplying human examples. System Two chooses a plan using
+observation history and memories of previous attempts. System One acts
+with the usual reaction delay. Use episode outcomes to improve the planner
+and feedback from execution to improve the controller. Neither system can
+query the simulator or branch from a saved state to try alternatives.
+Compare learning curves with observation alone and practice from scratch,
+including transfer to unseen levels. The replay studies below use a larger
+dataset to test individual components. They do not test this goal yet.
+
 System One needs to drive an unfamiliar track before it can benefit from a
 plan. Use a 256-value zero vector for normal driving and initialise every run
 with cleared history. The same interface can later carry published strategies.
@@ -757,3 +772,127 @@ seed 73, a 600 ms pulse at 3 s gave 5, 7, 4, 6 and 4 finishes out of nine
 for tokens 1–5 respectively. Silence gave 7/9. These trials show no clear
 driving advantage. A next test would freeze the vocabulary and teach a
 planner to predict messages from past observations and practice alone.
+
+### Vocabulary size sweep
+
+How many IDs does the encoder actually choose when it can assign either
+direction to any slot? Train 5, 16, 32, 64 and 128 slots at seeds 42–45.
+Keep the same 70 training laps, 20 held-out laps, six epochs, sampling,
+message dropout, keyboard loss and 100 ms reaction delay. Each full
+window still gets a single ID for 600 ms. Only the encoder output layer
+and embedding table grow with the vocabulary. There is no usage reward.
+
+Mirrored training examples have reflected heading change and slip, along
+with flipped images and keys. The encoder chooses the ID independently.
+Neither the encoder nor the driver averages mirrored predictions. This
+also changes inference relative to the paired five-token experiment, so
+use the independent five-token model as the baseline for this sweep.
+
+#### How many messages are used?
+
+Count one vote per non-silent window on original laps after training.
+Each run has 679 validation windows. An ID is common if it appears in at
+least 1% of them (seven windows). Effective size is 2 raised to the
+Shannon entropy in bits of the ID frequencies. It gives the number of
+equally frequent IDs with the same entropy. Compute each statistic per
+checkpoint before averaging over four seeds.
+
+| Slots | Used on training laps | Used on validation laps | Common | Effective | Most frequent share |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 5.00 | 5.00 | 5.00 | 3.69 | 50.1% |
+| 16 | 14.00 | 13.75 | 10.75 | 5.80 | 46.3% |
+| 32 | 20.00 | 18.75 | 13.00 | 7.10 | 44.1% |
+| 64 | 26.00 | 22.25 | 13.75 | 8.53 | 39.0% |
+| 128 | 31.75 | 26.50 | 13.50 | 9.13 | 37.5% |
+
+The 128-slot models used 25–30 IDs on held-out laps. Adding slots above
+32 mostly added rare IDs and spread usage across the frequent ones.
+Unused slots could reflect the limited replay pool, training budget or
+optimisation dynamics. These counts cannot establish a minimum vocabulary
+for driving.
+
+#### Exposure from a few examples
+
+With the encoder frozen, choose three of the 20 validation laps and
+collect all IDs seen in them. For each window on a remaining lap, check
+whether its ID appeared in the three examples. Pool these windows across
+all 1,140 possible subsets and average the resulting coverage over seeds.
+
+| Slots | Mean IDs in three laps | Coverage of remaining windows |
+| ---: | ---: | ---: |
+| 5 | 4.91 | 99.5% |
+| 16 | 10.23 | 95.1% |
+| 32 | 12.65 | 93.5% |
+| 64 | 13.82 | 92.7% |
+| 128 | 15.18 | 91.6% |
+
+The frequent messages recur quickly. Rare events such as reversing are
+easy to miss. The analysis uses an encoder trained on all 70 training
+laps, so it measures exposure only. A test of learning from three
+examples must also limit encoder training to those examples and track
+what the agent subsequently learns from its own attempts.
+
+#### What distinctions emerged?
+
+For the 64-slot model at seed 42, compare the motion within each ID's
+windows with System One's responses when forced to use that ID on all
+20,314 validation frames. The last two columns are mean predicted key
+probabilities on identical images. Positive heading changes mean right.
+
+| ID | Windows | Maps | Mean turn | Speed change | Interpretation | Forced left | Forced right |
+| ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| 64 | 238 | 10 | +0.8° | +5.1 m/s | Straight acceleration | 5% | 7% |
+| 41 | 50 | 10 | −5.7° | +4.8 m/s | Gentle left | 18% | 4% |
+| 56 | 106 | 9 | −19.8° | +3.4 m/s | Accelerating left | 45% | 1% |
+| 6 | 42 | 8 | −37.8° | −7.5 m/s | Sharp left with substantial slip | 62% | 4% |
+| 62 | 71 | 10 | +21.0° | +4.6 m/s | Accelerating right | 1% | 41% |
+| 63 | 38 | 7 | +27.0° | −5.8 m/s | Slower right with less throttle | 3% | 67% |
+| 7 | 18 | 8 | +0.8° | −8.8 m/s | Losing speed on a straight | 7% | 7% |
+| 17 | 19 | 6 | −8.0° | −2.5 m/s | Possible steering correction | 17% | 21% |
+
+Left/right pairs partly emerged without a rule tying the IDs together.
+Reflecting each motion window and running the same encoder again sends
+97 of 106 ID 56 windows to ID 62. In the other direction, 65 of 71 go
+to ID 56. For the sharper pair, 35 of 42 ID 6 windows become ID 63 and
+31 of 38 go the other way. Gentle left is asymmetric. Of 50 ID 41
+windows, 47 become ID 64, the most common straight acceleration ID.
+
+ID 17 contains nine windows where the dominant steering key opposed
+the direction of rotation, spread across six maps. This could include
+countersteering or preparation for another turn. ID 6 has mean absolute
+slip of 24.9°, which can also occur during loss of control. Neither
+pattern establishes that the driver can initiate and recover a drift.
+
+ID 58 covers eight consecutive windows from one A02 validation lap.
+Travel points about 172° away from the car's heading and the human holds
+the brake throughout, consistent with reversing. The 128-slot model at
+the same seed assigns exactly those windows to ID 93. A repeated sequence
+in a single lap is weak evidence for a reusable command.
+
+#### Does the extra capacity help?
+
+Use exact agreement on all four keys and the same metric restricted to
+frames with steering. For the shuffled control, permute the validation
+windows' messages once with seed 77, preserving the frequency of each
+ID and leaving short silent tails alone.
+
+| Slots | Guided exact | Guided steering | Guided BCE ↓ | Shuffled steering | Silent steering |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 68.96% | 47.20% | 0.961 | 17.38% | 18.31% |
+| 16 | 70.42% | 46.47% | 0.904 | 16.33% | 17.40% |
+| 32 | 70.87% | 47.34% | 0.879 | 16.15% | 17.51% |
+| 64 | 71.34% | 47.72% | 0.868 | 16.22% | 17.87% |
+| 128 | 71.09% | 47.83% | 0.867 | 16.69% | 18.14% |
+
+The guided policies depend heavily on messages inferred with hindsight.
+The improvement from 64 to 128 slots is small relative to variation
+between training seeds. For a planner experiment, compare 32 and 64
+slots on how well System Two can predict useful requests from past
+observations and improve lap outcomes within a fixed practice budget.
+
+In the simulator, use seed 42 with no messages, one standard start and
+four matched random starts per map (seed 2026). In order of increasing
+vocabulary size, the policies finished 5, 5, 4, 6 and 4 of 65 trials.
+Every finish was on A03 or A10. Each scored 0/15 on unseen A13–A15.
+This tests driving in silence. It gives little evidence for choosing
+a vocabulary size and leaves the value of a learned planner open.

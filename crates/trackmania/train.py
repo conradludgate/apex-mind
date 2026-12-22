@@ -38,9 +38,9 @@ def initialize(rng):
             weights(32, 4), bias(4)]
 
 
-def initial_embeddings():
+def initial_embeddings(rows=len(moves.NAMES)):
     # Separate RNG keeps convolution, dense weights and batch order paired.
-    table = np.random.default_rng(101).normal(0, .25, (len(moves.NAMES), 256))
+    table = np.random.default_rng(101).normal(0, .25, (rows, 256))
     table[0] = 0
     return table.astype(np.float32)
 
@@ -100,7 +100,7 @@ def balanced_order(counts, rng):
 def train(images, y, rng, epochs, counts=None, ids=None, learned=False, encoder=None):
     params = initialize(rng)
     if learned:
-        params.append(initial_embeddings())
+        params.append(initial_embeddings() if encoder is None else initial_embeddings(encoder.size + 1))
     weights = params if encoder is None else params + encoder.weights
     # Adam moments per weight.
     first = [np.zeros_like(p) for p in weights]
@@ -137,14 +137,17 @@ def report(name, logits, y):
           f"exact on turns={correct[turns].mean():.1%}")
 
 
-def predict(params, images, ids=None):
+def predict(params, images, ids=None, *, ensemble=True):
     # Bound memory for the expanded corpus.
     batches = []
     for start in range(0, len(images), 512):
         batch = images[start:start + 512]
         goals = None if ids is None else ids[start:start + len(batch)]
-        mirrored = None if goals is None else moves.MIRROR[goals]
         original = forward(params, patches(batch), goals)[2]
+        if not ensemble:
+            batches.append(original)
+            continue
+        mirrored = None if goals is None else moves.MIRROR[goals]
         flipped = forward(params, patches(batch[:, :, :, ::-1]), mirrored)[2]
         batches.append((original + flipped[:, [0, 1, 3, 2]]) / 2)
     return np.concatenate(batches)
@@ -215,6 +218,7 @@ def save(path, params, images, steering_gain, conditioned=False, tokens=False):
     if len(params) == 7:
         if tokens:
             data["tokens"] = params[6].tolist()
+            data["independent_tokens"] = True
         else:
             data["embeddings"] = dict(zip(moves.NAMES, params[6].tolist()))
     if conditioned:

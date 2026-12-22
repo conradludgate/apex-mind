@@ -7,6 +7,7 @@ import numpy as np
 
 import train
 import vocabulary as vocab
+from vocabulary_report import coverage, usage
 import manoeuvres as moves
 
 
@@ -184,21 +185,22 @@ class TrainingTests(unittest.TestCase):
                 paths.append(path)
             x, indices, _ = vocab.windows(paths)
         np.testing.assert_array_equal(indices, np.repeat([0, -1, 1, 2], [30, 6, 30, 18]))
-        enc = vocab.Encoder(x, indices, 42)
+        np.testing.assert_array_equal(vocab.window_starts(indices), [0, 36, 66])
+        enc = vocab.Encoder(x, indices, 42, 16)
         ids = enc.encode(x, indices)
         self.assertEqual(len(set(ids[:30])), 1)
         self.assertTrue((ids[:30] > 0).all())
         self.assertFalse(ids[30:36].any())
         both = enc.select(np.arange(2 * len(indices)))
-        np.testing.assert_array_equal(both, np.concatenate([ids, moves.MIRROR[ids]]))
+        np.testing.assert_array_equal(both, np.concatenate([ids, enc.encode(x * vocab.REFLECT, indices)]))
 
     def test_vocabulary_soft_gradient_and_dropout(self):
         rng = np.random.default_rng(8)
         x = rng.normal(size=(4, 9))
-        enc = vocab.Encoder(x, np.arange(4), 12)
+        enc = vocab.Encoder(x, np.arange(4), 12, 32)
         enc.weights = [w.astype(float) for w in enc.weights]
         prob, cache = enc.forward(x)
-        np.testing.assert_allclose(enc.forward(x * vocab.REFLECT)[0], prob[:, vocab.FLIP])
+        self.assertEqual(prob.shape, (4, 32))
         dp = rng.normal(size=prob.shape)
         for w, grad in zip(enc.weights, enc.derivative(dp, prob, cache)):
             i = np.unravel_index(abs(grad).argmax(), w.shape)
@@ -211,8 +213,39 @@ class TrainingTests(unittest.TestCase):
             self.assertAlmostEqual((above - below) / 2e-6, grad[i], places=6)
         enc.select(np.array([0, 5, 2, 7]))
         signal = rng.normal(size=(4, 256))
-        table = train.initial_embeddings()
+        table = train.initial_embeddings(33)
         self.assertFalse(any(g.any() for g in enc.backward(signal, table, np.zeros(4))))
+
+    def test_independent_tokens_do_not_require_a_reflection_partner(self):
+        rng = np.random.default_rng(7)
+        x = rng.normal(size=(2, 9)).astype(np.float32)
+        indices = np.arange(2)
+        encoder = vocab.Encoder(x, indices, 42, 128)
+        encoder.weights[3][-1] = 100
+        np.testing.assert_array_equal(encoder.select(np.arange(4)), [128] * 4)
+        images = rng.random((4, 2, 20, 40), dtype=np.float32)
+        labels = np.ones((4, 4), dtype=np.float32)
+        _, params = next(train.train(images, labels, rng, 1, [2], learned=True, encoder=encoder))
+        self.assertEqual(params[6].shape, (129, 256))
+        self.assertFalse(params[6][0].any())
+        ids = np.full(4, 128)
+        expected = train.forward(params, train.patches(images), ids)[2]
+        np.testing.assert_allclose(train.predict(params, images, ids, ensemble=False), expected)
+
+    def test_coverage_excludes_the_target_lap(self):
+        tokens = [dict(laps=4, windows=10), dict(laps=1, windows=2)]
+        distinct, share = coverage(tokens, 4, 3)
+        self.assertEqual(distinct, 1.75)
+        self.assertAlmostEqual(share, 10 / 12)
+
+    def test_window_usage_discounts_rare_tokens(self):
+        uniform = usage([50, 0, 50])
+        self.assertEqual(uniform["used"], 2)
+        self.assertEqual(uniform["effective"], 2)
+        skew = usage([197, 2, 1])
+        self.assertEqual(skew["common"], 2)
+        self.assertEqual(skew["used"], 3)
+        self.assertLess(skew["effective"], 1.1)
 
     def test_mirroring_swaps_steering(self):
         rng = np.random.default_rng(7)
