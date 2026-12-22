@@ -3,7 +3,9 @@ use serde::Deserialize;
 use std::{fs, path::Path, sync::mpsc};
 use wgpu::{self as gpu, util::DeviceExt};
 
+mod live;
 mod mesh;
+mod policy;
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
@@ -51,6 +53,10 @@ fn poses(scene: &Scene, times: &[usize]) -> RenderResult<Vec<(usize, [f32; 8])>>
 
 fn main() -> RenderResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
+    if args.first().is_some_and(|s| s == "--drive") {
+        return live::drive(&dir, &args[1..]);
+    }
     let times = match args.as_slice() {
         [] => vec![0, 5000, 9000, 16000, 22000],
         [arg] if arg == "--lap" => (0..=24540).step_by(20).collect(),
@@ -59,7 +65,6 @@ fn main() -> RenderResult<()> {
             .map(|arg| arg.parse::<usize>())
             .collect::<Result<Vec<_>, _>>()?,
     };
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/a01");
     let scene: Scene = serde_json::from_slice(
         &fs::read(dir.join("scene.json"))
             .map_err(|e| format!("{e}. Run crates/trackmania/smoke/run.sh --scene first"))?,
@@ -68,10 +73,30 @@ fn main() -> RenderResult<()> {
     let vertices = scene.track.vertices()?;
     let output = dir.canonicalize()?.join("frames");
     fs::create_dir_all(&output)?;
-    render(&vertices, &frames, &output)
+    let render = renderer(&vertices, false)?;
+    for (ms, camera) in frames {
+        let path = output.join(format!("{ms:05}.png"));
+        save(&path, &render(&camera)?)?;
+        println!("{}", path.display());
+    }
+    Ok(())
 }
 
-fn render(vertices: &[[f32; 4]], frames: &[(usize, [f32; 8])], output: &Path) -> RenderResult<()> {
+fn save(path: &Path, pixels: &[u8]) -> RenderResult<()> {
+    let mut png = png::Encoder::new(fs::File::create(path)?, WIDTH, HEIGHT);
+    png.set_color(png::ColorType::Rgba);
+    png.set_compression(png::Compression::Fast);
+    let mut writer = png.write_header()?;
+    writer.write_image_data(pixels)?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn renderer(
+    vertices: &[[f32; 4]],
+    elevated: bool,
+) -> RenderResult<impl Fn(&[f32; 8]) -> RenderResult<Vec<u8>>> {
+    let count = vertices.len() as u32;
     let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     println!("Rendering with {}", adapter.get_info().name);
@@ -83,7 +108,10 @@ fn render(vertices: &[[f32; 4]], frames: &[(usize, [f32; 8])], output: &Path) ->
         vertex: gpu::VertexState {
             module: &shader,
             entry_point: None,
-            compilation_options: Default::default(),
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: &[("elevated", f64::from(elevated))],
+                ..Default::default()
+            },
             buffers: &[Some(gpu::VertexBufferLayout {
                 array_stride: 16,
                 step_mode: gpu::VertexStepMode::Vertex,
@@ -163,7 +191,7 @@ fn render(vertices: &[[f32; 4]], frames: &[(usize, [f32; 8])], output: &Path) ->
         usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    for (ms, camera) in frames {
+    Ok(move |camera: &[f32; 8]| {
         queue.write_buffer(&pose, 0, bytemuck::cast_slice(camera));
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -187,7 +215,7 @@ fn render(vertices: &[[f32; 4]], frames: &[(usize, [f32; 8])], output: &Path) ->
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(0, geometry.slice(..));
-            pass.draw(0..vertices.len() as u32, 0..1);
+            pass.draw(0..count, 0..1);
         }
         encoder.copy_texture_to_buffer(
             color.as_image_copy(),
@@ -207,17 +235,10 @@ fn render(vertices: &[[f32; 4]], frames: &[(usize, [f32; 8])], output: &Path) ->
         });
         device.poll(gpu::PollType::wait_indefinitely())?;
         recv.recv()??;
-        let path = output.join(format!("{ms:05}.png"));
-        let mut png = png::Encoder::new(fs::File::create(&path)?, WIDTH, HEIGHT);
-        png.set_color(png::ColorType::Rgba);
-        png.set_compression(png::Compression::Fast);
-        let mut writer = png.write_header()?;
-        writer.write_image_data(&readback.get_mapped_range(..)?)?;
-        writer.finish()?;
+        let pixels = readback.get_mapped_range(..)?.to_vec();
         readback.unmap();
-        println!("{}", path.display());
-    }
-    Ok(())
+        Ok(pixels)
+    })
 }
 
 #[cfg(test)]

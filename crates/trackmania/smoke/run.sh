@@ -9,12 +9,15 @@ export TMPDIR="$build"
 mode=--gravity
 name=gravity
 assets="$root/../../../local/a01"
-if [ "${1:-}" = --a01 ] || [ "${1:-}" = --scene ]; then
+if [ "${1:-}" = --a01 ] || [ "${1:-}" = --scene ] || [ "${1:-}" = --live ]; then
     mode=$1
     shift
     name=a01
-    for file in game-mask.bin A01.tmnftrack A01.tmnfroute A01.tmnfvehicle \
-        ghost-0.txt ghost-1.txt ghost-2.txt ghost-3.txt; do
+    files="game-mask.bin A01.tmnftrack A01.tmnfroute A01.tmnfvehicle"
+    if [ "$mode" != --live ]; then
+        files="$files ghost-0.txt ghost-1.txt ghost-2.txt ghost-3.txt"
+    fi
+    for file in $files; do
         if [ ! -s "$assets/$file" ]; then
             echo "Missing local/a01/$file. See README.md for A01 preparation." >&2
             exit 1
@@ -41,6 +44,11 @@ if [ "$mode" = --scene ]; then
     exit
 fi
 cmake --build "$build/native" --target tmnf_physics --parallel 4
+if [ "$mode" = --live ]; then
+    cc -std=c11 -Wall -Wextra -ffp-contract=off -DAPEX_LIVE -I"$src/src" \
+        "$root/a01.c" "$build/native/libtmnf_physics.a" -lm -o "$assets/a01-live"
+    exit
+fi
 cc -std=c11 -Wall -Wextra -ffp-contract=off -I"$src/src" -c "$root/$name.c" -o "$build/test.o"
 rustc --edition 2024 --test "$root/$name.rs" -o "$build/test" \
     -C link-arg="$build/test.o" -C link-arg="$build/native/libtmnf_physics.a" -C link-arg=-lm

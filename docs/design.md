@@ -219,9 +219,27 @@ is at 24,540 ms. At 50 Hz this yields 1,228 images including both endpoints.
 
 This checks camera geometry and pixel readback. The prototype uses synthetic
 materials and has no HUD, original decorative meshes or learned driver.
-For closed-loop practice, supply each current pose from the running simulation
-and deliver RGB frames through the perception queue. Keep the recorded future
-and reference line inaccessible to the player.
+
+### Closed-loop System One baseline
+
+In `--drive` mode the Rust example loads only the track from the scene.
+A local TMNF-C process sends a pose to the renderer and checkpoint times
+to the evaluator, then waits for one keyboard mask per 10 ms physics step.
+The policy receives only the current RGBA pixels. It has no clock, pose,
+route, reference lap, speed or checkpoint input.
+
+The live camera sits 17 m behind and 24 m above the car to show upcoming
+turns. Every 20 ms the driver follows grey road spans from near to far,
+weights distant rows more heavily and estimates how fast the road centre
+is moving across the image. It extrapolates the smoothed offset to release
+steering earlier. A fractional accumulator converts steering demand to
+left or right key taps while holding accelerate.
+
+A ten-tick queue models the combined 100 ms delay. Start with all keys
+released and hold each delivered mask for two physics ticks. Recording PNGs
+may slow the host without changing the tick schedule. This deterministic
+experiment leaves the individual delay stages, human noise, learned vision
+and System Two for later comparisons.
 
 [ForeverValidator](https://github.com/Skycrafter-dev/ForeverValidator) also
 supports stepping and rewinding Stadium simulations. Its documented setup

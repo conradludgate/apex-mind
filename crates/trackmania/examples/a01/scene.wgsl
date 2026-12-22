@@ -1,3 +1,4 @@
+override elevated: bool = false;
 struct Pose {
     position: vec4f,
     rotation: vec4f,
@@ -23,8 +24,8 @@ fn vertex(@location(0) v: vec4f) -> Vertex {
     let forward = normalize(rotate(vec3f(0, 0, 1)) * vec3f(1, 0.55, 1));
     let right = normalize(cross(forward, vec3f(0, 1, 0)));
     let up = cross(right, forward);
-    let eye = car.position.xyz - forward * 6.3 + up * 2.65;
-    let dir = normalize(forward - up * 0.19);
+    let eye = car.position.xyz - forward * select(6.3, 17.0, elevated) + up * select(2.65, 24.0, elevated);
+    let dir = normalize(forward - up * select(0.19, 0.74, elevated));
     let p = select(v.xyz, car.position.xyz + rotate(v.xyz), v.w >= 32.0);
     let delta = p - eye;
     let z = dot(delta, dir);

@@ -17,7 +17,7 @@ within its reaction budget while the planner works out a different line.
 ## Project status
 
 The workspace contains two library scaffolds, native smoke tests, an offscreen renderer and an [initial design](docs/design.md).
-The Rust harness can drive A01 headlessly from recorded controls. The AI player is still at the design stage.
+The Rust harness can replay recorded controls or drive A01 headlessly with a simple visual System One policy.
 
 | Crate | Intended responsibility |
 | --- | --- |
@@ -98,3 +98,27 @@ cargo run --locked --example a01 -- --lap
 
 Each frame uses the replay pose for its timestamp regardless of rendering
 speed. The example reuses the scene and GPU resources across frames.
+
+## Drive A01 from pixels
+
+After exporting the scene above, build the local TMNF-C helper once and run
+the reactive driver. The helper contains game-derived data and stays under
+`local/a01/`. Both commands use the same environment as the renderer.
+
+```sh
+./crates/trackmania/smoke/run.sh --live
+cargo run --locked --example a01 -- --drive
+```
+
+The driver holds accelerate and taps left or right to follow the visible
+road. It sees a 320 × 180 elevated chase view every 20 ms. Each decision
+takes effect exactly 100 ms later in simulation time. The run prints two
+checkpoint times and the finish in milliseconds. It fails after 60 simulated
+seconds if the car misses the finish. Steering is tuned to this camera and
+palette. Small rendering differences can change the trajectory.
+
+Add `--record` after `--drive` to save policy frames and `keys.csv` in a
+new `local/a01/drive/` directory. Move any previous recording aside first.
+The CSV gives simulation time and the intended and applied key masks every
+10 ms. Mask values 1, 2, 4 and 8 mean accelerate, brake, left and right respectively.
+The applied column starts with ten zeroes and then trails intentions by ten rows.
