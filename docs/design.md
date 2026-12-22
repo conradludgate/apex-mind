@@ -1514,3 +1514,78 @@ increased mean two-second distance at every rate. With one training
 seed and a single intervention time, no rate consistently improved
 both driving and recovery. Repeat with matched speeds at intervention
 and multiple training seeds before selecting a default.
+
+### Continual practice
+
+Separate working memory during an attempt from what survives it.
+Keep both systems running at 50 Hz, with 600 ms publication latency
+and 100 ms motor delay. Start each attempt with empty attention, plan
+and motor queues. Keep the learned weights and successful experiences.
+Update after every attempt so the next one uses the latest complete
+version. This timing lets us wait for a confirmed outcome before
+teaching an action and keeps in-flight predictions internally consistent.
+
+Start with the 50 Hz sweep checkpoint and the original three successful
+System Two laps. Alternate between two kinds of practice on each map,
+using a fresh random start for each. System Two drives solo using its
+newest published key slot with steering gain sampled uniformly from
+0.6 to 2.4. This varies the strength of its steering taps. On the
+following attempt System One drives with the current plans and visual
+prediction errors. The models only observe rendered masks. The evaluator
+uses the official finish to decide which actions enter replay.
+
+| Experience | System Two | System One |
+| --- | --- | --- |
+| Solo teacher finish | Imitate the successful key sequence and update road forecasts | Learn immediately from the new lap |
+| Solo timeout | Update road forecasts | Rehearse a saved teacher success |
+| Paired run, any outcome | Update road forecasts | Rehearse a saved teacher success |
+
+For a new teacher success, preserve the time origin for the transformer's
+overlapping labels, excluding undelivered keys. Fine-tune for one epoch
+with Adam at 0.00001, resetting its moments for each successful lap.
+Store screen and intention pairs after the 600 ms warm-up. Keep the
+original successes plus the four latest new teacher finishes. Neither a
+failed run nor a paired driver's own output supplies student action labels.
+
+On every attempt, fit the visual readout to observed masks 600, 900 and
+1,200 ms after each request. Take one squared-error gradient step scaled
+by 0.5 divided by the sum of squared input features across the attempt.
+This also learns from time spent stuck. For student rehearsal, recompute
+the current planner's signals on a saved lap, optionally mirror the lap,
+mask 40% of the errors and take four 128-example SGD steps at 0.001.
+The student updates its existing CNN weights. No further human
+demonstrations are read by the practice loop.
+
+One trainer holds a writer lock. Each update stages the three models,
+successful samples, step counter and latest 100 records together. An
+atomic link replacement publishes them, retaining the previous snapshot.
+The step counter seeds starts, exploration and minibatch sampling. An
+interrupted update leaves the previous published state available.
+Evaluation reads a snapshot per attempt and never updates it. Test maps
+are excluded from collection.
+
+#### First continual run
+
+Run eight attempts on A03, resume for 20 on the default rotation,
+then 20 on A03 and 20 alternating map pairs between A03 and A12.
+All 68 published steps matched the session logs. The solo teacher
+finished 0/34. Its keyboard weights stayed unchanged. Its forecasts
+and the student's CNN both changed. The paired driver finished 7/34
+practice attempts. None of those supplied a new action label. The
+student still had only the three original successful laps to rehearse.
+
+Evaluate the original and updated models on the same 39 starts
+(standard plus two random per map, seed 39712). The intermediate
+comparison prompted the final block, so these are development results.
+
+| Attempts | Checkpoints | Finishes | Held-out road RMSE |
+| ---: | ---: | ---: | ---: |
+| 0 | 6 | 0/39 | 0.2422 |
+| 48 | 7 | 1/39 | 0.2477 |
+| 68 | 6 | 2/39 | 0.2471 |
+
+Both final finishes were on A03 (58.93 and 45.95 seconds). The increase
+in finishes is too small to establish improvement, and prediction on
+held-out demonstrations worsened. The gate for new student experience
+remains a bottleneck. A future experiment could compare whole-lap
+selection with successful sections ending at accepted checkpoints.

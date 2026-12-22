@@ -595,3 +595,44 @@ python3 crates/trackmania/frequency_report.py
 
 Use `target/release/examples/a01 --drive --frequency-20 a03 --watch`
 to record a drive. See [planner timing and results](docs/design.md#planner-frequency-at-fixed-latency).
+
+### Keep learning across practice runs
+
+Build the release example and prepare the 50 Hz model and successful
+teacher collection above. The trainer starts from `local/a01/frequency-50/`
+once. Subsequent invocations resume `local/a01/continuous/current`. Run
+from the repository root on Linux with the live helper available.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+python3 crates/trackmania/continuous.py --episodes 20
+target/release/examples/a01 --drive --continuous a03 --watch
+```
+
+For ongoing practice run `python3 crates/trackmania/continuous.py --forever`.
+Stop with Ctrl-C. Each completed update prints one JSON record. A restart
+resumes the last published attempt and repeats any interrupted one.
+Use `--maps a03 a12` to focus a session. The default cycles through the
+ten training maps. The saved step determines whose turn comes next and
+the index into the supplied map list. Keep the same list to continue a
+particular schedule.
+
+Only the practice command writes weights. Driving and evaluation load
+the newest checkpoint at the start of each attempt. Pause practice to
+evaluate one fixed version across a batch. The following comparison uses
+the same starts with the original and updated systems.
+
+```sh
+out=local/evaluation/continuous
+mkdir -p "$out"
+for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+    for mode in frequency-50 continuous; do
+        target/release/examples/a01 --evaluate "$map" 2 39712 --"$mode" > "$out/$mode-$map.csv"
+    done
+done
+python3 crates/trackmania/continuous_report.py
+```
+
+See [continual practice](docs/design.md#continual-practice) for the
+update rules, replay buffer and first results.

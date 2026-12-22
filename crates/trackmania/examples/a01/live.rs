@@ -82,6 +82,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "selective"
                 | "direct"
                 | "student"
+                | "continuous"
                 | "predictive"
                 | "plan-only"
                 | "adaptive"
@@ -135,7 +136,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --plan-only | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -271,10 +272,73 @@ pub use recovery::recovery;
 mod practice;
 pub use practice::practice;
 
+// Private training protocol. Three little-endian splits followed by
+// intention-time key/mask pairs, including the planner warm-up.
+pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
+    use super::imitation::{Cnn, Mentor};
+    let [map, seed, mode] = args else {
+        return Err("usage: a01 --experience MAP SEED paired|TEACHER_GAIN".into());
+    };
+    if !matches!(campaign(map), Some((_, true))) {
+        return Err("experience requires a training map".into());
+    }
+    let (x, v) = start(&mut seed.parse()?);
+    enum Player {
+        Paired(Box<Cnn>),
+        Teacher(Box<Mentor>),
+    }
+    let mut player = if mode == "paired" {
+        Player::Paired(Box::new(Cnn::load(
+            dir,
+            "continuous",
+            None,
+            Influence::Embedding(100),
+        )?))
+    } else {
+        let gain = mode.parse::<f32>()?;
+        if !(0.5..=2.5).contains(&gain) {
+            return Err("invalid teacher gain".into());
+        }
+        Player::Teacher(Box::new(Mentor::load(dir, gain)?))
+    };
+    let vertices = geometry(&dir.join("..").join(map))?;
+    let render = renderer(&vertices, true)?;
+    let mut samples = Vec::new();
+    let splits = simulate(
+        dir,
+        &[map, &x.to_string(), &v.to_string()],
+        |actions, states| {
+            run(
+                actions,
+                states,
+                render,
+                None,
+                |_, _, _| Ok(()),
+                |ms, pixels| {
+                    let mask = image(pixels);
+                    let keys = match &mut player {
+                        Player::Teacher(model) => model.keys(ms, &mask),
+                        Player::Paired(model) => model.keys(ms, pixels, 0),
+                    };
+                    samples.push(keys);
+                    samples.extend_from_slice(&mask);
+                    keys
+                },
+            )
+        },
+    )?;
+    let mut out = std::io::stdout().lock();
+    for split in splits {
+        out.write_all(&split.to_le_bytes())?;
+    }
+    out.write_all(&samples)?;
+    Ok(())
+}
+
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -675,6 +739,19 @@ pub fn dataset(dir: &Path, names: &[String]) -> RenderResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn experience_excludes_unseen_maps_before_opening_a_checkpoint() {
+        for mode in ["paired", "1.5"] {
+            let args = ["a13", "27", mode].map(String::from);
+            assert!(
+                experience(Path::new("."), &args)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("training map")
+            );
+        }
+    }
+
     #[test]
     fn collect_only_effective_intentions_from_finished_laps() {
         let frames: Vec<_> = (0u8..40).flat_map(|i| [i; 801]).collect();

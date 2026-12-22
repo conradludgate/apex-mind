@@ -2,11 +2,14 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
+import json
 
 import numpy as np
 
 import train
 import direct
+import continuous
 import frequency
 import frequency_report
 import internalise
@@ -23,6 +26,51 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_only_delivered_solo_teacher_intentions_enter_replay(self):
+        samples = np.arange(40)
+        self.assertIsNone(continuous.accepted(samples, 0, True))
+        self.assertIsNone(continuous.accepted(samples, 790, False))
+        np.testing.assert_array_equal(continuous.accepted(samples, 790, True),
+                                      np.arange(30, 35))
+
+    def test_continual_training_resumes_and_preserves_previous_snapshot(self):
+        rng = np.random.default_rng(42)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "base"
+            base.mkdir()
+            data = rng.integers(0, 65, (200, 801), dtype=np.uint8)
+            data[:, 0] = 1
+            data.tofile(base / "seed.samples")
+            images, _ = train.lap(base / "seed.samples")
+            continuous.save(base, transformer.initialize(42), train.initialize(rng),
+                            np.zeros((211, 150), np.float32), images)
+            def weights(folder, name):
+                return json.loads((folder / name).read_text())["weights"]
+
+            continuous.bootstrap(root, base, [base / "seed.samples"])
+            with patch.object(continuous, "collect", return_value=((0, 0, 4000), data)), \
+                    patch("builtins.print"):
+                continuous.step(root, ["a03"])
+                first = (root / "current").resolve()
+                self.assertTrue((first / "teacher-0.samples").exists())
+                self.assertNotEqual(weights(first, "direct.json"), weights(base, "direct.json"))
+                continuous.bootstrap(root, base, [])
+                continuous.step(root, ["a03"])
+            second = (root / "current").resolve()
+            state = json.loads((second / "state.json").read_text())
+            self.assertEqual((state["step"], state["successes"]), (2, 1))
+            self.assertIsNone(state["history"][-1]["gain"])
+            self.assertEqual(weights(first, "direct.json"), weights(second, "direct.json"))
+            for name in ["forecast.json", "predictive.json"]:
+                self.assertNotEqual(weights(first, name), weights(second, name))
+            with patch.object(continuous, "collect", return_value=((0, 0, 0), data)), \
+                    patch.object(continuous, "save", side_effect=RuntimeError), \
+                    self.assertRaises(RuntimeError):
+                continuous.step(root, ["a03"])
+            self.assertEqual((root / "current").resolve(), second)
+            self.assertEqual(set(root.glob("snapshot-*")), {first, second})
+
     def test_frequency_report_rejects_unmatched_interventions(self):
         rows = [dict(map="a03", trial=str(i), steering=side,
                      lateral_m="0.3", forward_mps="2.0")

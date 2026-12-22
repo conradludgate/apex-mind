@@ -347,7 +347,10 @@ impl Cnn {
         influence: Influence,
     ) -> RenderResult<Self> {
         let folder;
-        let (dir, name, period) = if let Some(hz) = frequency(name) {
+        let (dir, name, period) = if name == "continuous" {
+            folder = dir.join("continuous/current").canonicalize()?;
+            (folder.as_path(), "predictive", 20)
+        } else if let Some(hz) = frequency(name) {
             folder = dir.join(name);
             (folder.as_path(), "predictive", 1000 / hz)
         } else {
@@ -531,7 +534,10 @@ impl Cnn {
 }
 
 fn keyboard(logits: [f32; 4], gain: f32, residual: &mut f32) -> u8 {
-    let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
+    taps(logits.map(|v| 1. / (1. + (-v).exp())), gain, residual)
+}
+
+fn taps([gas, brake, left, right]: [f32; 4], gain: f32, residual: &mut f32) -> u8 {
     let pedals = u8::from(gas > 0.5) | (u8::from(brake > 0.5) << 1);
     // Preserve weak steering requests as a density of digital taps.
     *residual += ((right - left) * gain).clamp(-1., 1.);
@@ -543,6 +549,34 @@ fn keyboard(logits: [f32; 4], gain: f32, residual: &mut f32) -> u8 {
         pedals | 4
     } else {
         pedals
+    }
+}
+
+// During teacher practice use the newest published key slot directly.
+// The centred signal is 2 * sigmoid(logit) - 1 for each key.
+pub struct Mentor {
+    forecast: forecast::Forecast,
+    residual: f32,
+    gain: f32,
+}
+
+impl Mentor {
+    pub fn load(dir: &Path, gain: f32) -> RenderResult<Self> {
+        Ok(Self {
+            forecast: forecast::Forecast::load(
+                &dir.join("continuous/current").canonicalize()?,
+                0,
+                20,
+            )?,
+            residual: 0.,
+            gain,
+        })
+    }
+
+    pub fn keys(&mut self, ms: usize, mask: &[u8; 800]) -> u8 {
+        let signal = self.forecast.signal(ms, mask, false);
+        let probabilities = std::array::from_fn(|i| (signal[i] + 1.) * 0.5);
+        taps(probabilities, self.gain, &mut self.residual)
     }
 }
 
