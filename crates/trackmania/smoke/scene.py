@@ -1,6 +1,6 @@
 """Export the local collision mesh and fastest campaign ghost via TMNF-C."""
 import hashlib
-from extract import title
+from campaign import title
 from pathlib import Path
 import struct
 import subprocess

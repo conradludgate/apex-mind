@@ -4,6 +4,8 @@ from pathlib import Path
 import time
 from urllib.request import urlopen
 
+from campaign import MAPS, title
+
 KEYS = {"Accelerate": 1, "Brake": 2, "SteerLeft": 4, "SteerRight": 8}
 LOCAL = Path(__file__).resolve().parents[3] / "local"
 CAMPAIGN = LOCAL / "tmnf/app/GameData/Tracks/Campaigns/Nations/White"
@@ -25,10 +27,6 @@ def export(ghost, path):
             raise ValueError(f"{path.stem} has unsupported control {event.event_name}")
         lines.append(f"{event.time} {KEYS[event.event_name]} {int(event.enabled)}")
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
-
-
-def title(name):
-    return "Acrobatic" if name == "A04" else "Race"
 
 
 def campaign(name):
@@ -64,7 +62,7 @@ def exchange(name):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", nargs="?", choices=["A01", "A02", "A03", "A04", "A05", "tmx"], default="A01")
+    parser.add_argument("source", nargs="?", choices=[*MAPS, "tmx"], default="A01")
     parser.add_argument("--map", choices=["a01", "a02", "a03"], default="a01")
     args = parser.parse_args()
     if args.source == "tmx":

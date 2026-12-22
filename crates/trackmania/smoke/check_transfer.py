@@ -55,7 +55,10 @@ def check_start(name, forward):
 
 if __name__ == "__main__":
     for name, forward in {"a01": (1, 0), "a02": (-1, 0), "a03": (0, 1),
-                          "a04": (-1, 0), "a05": (1, 0)}.items():
+                          "a04": (-1, 0), "a05": (1, 0), "a06": (-1, 0),
+                          "a07": (0, 1), "a10": (1, 0),
+                          "a11": (-1, 0), "a12": (1, 0), "a13": (0, 1),
+                          "a14": (1, 0), "a15": (1, 0)}.items():
         for index in range(4):
             check_lap(name, ROOT / "local" / name / f"ghost-{index}.txt")
         check_start(name, forward)

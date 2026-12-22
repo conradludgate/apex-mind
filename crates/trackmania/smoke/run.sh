@@ -43,12 +43,13 @@ if [ "$mode" = --transfer ]; then
     export TMNF_BUILD_TRACK_CACHE="$src/third_party/build_track_cache"
     dotnet build -c Release "$src/tools/build_track/GbxDump" \
         --source https://nuget.gbx.tools/v3/index.json --source https://api.nuget.org/v3/index.json
-    for map in A02 A03 A04 A05; do
+    maps=$(awk '$1 != "a01" { print toupper($1) }' "$root/campaign.txt")
+    for map in $maps; do
         python3 "$root/extract.py" "$map"
     done
     python3 "$root/transfer.py" "$src"
     cmake --build "$build/native" --target export_viewer_scene --parallel 4
-    for map in A02 A03 A04 A05; do
+    for map in $maps; do
         python3 "$root/scene.py" "$build/native/export_viewer_scene" "$map"
     done
 fi
@@ -59,7 +60,8 @@ if [ "$mode" = --scene ]; then
 fi
 cmake --build "$build/native" --target tmnf_physics --parallel 4
 if [ "$mode" = --live ] || [ "$mode" = --transfer ]; then
-    cc -std=c11 -Wall -Wextra -ffp-contract=off -DAPEX_LIVE -I"$src/src" \
+    python3 "$root/campaign.py" > "$build/campaign.inc"
+    cc -I"$build" -std=c11 -Wall -Wextra -ffp-contract=off -DAPEX_LIVE -I"$src/src" \
         "$root/a01.c" "$build/native/libtmnf_physics.a" -lm -o "$assets/a01-live"
     if [ "$mode" = --transfer ]; then
         python3 "$root/check_transfer.py"
