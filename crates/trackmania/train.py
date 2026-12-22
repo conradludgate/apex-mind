@@ -38,10 +38,22 @@ def initialize(rng):
             weights(32, 4), bias(4)]
 
 
+def initial_embeddings():
+    # Separate RNG keeps convolution, dense weights and batch order paired.
+    table = np.random.default_rng(101).normal(0, .25, (len(moves.NAMES), 256))
+    table[0] = 0
+    return table.astype(np.float32)
+
+
 def forward(params, x, ids=None):
-    conv, b, dense, c, out, d = params
+    conv, b, dense, c, out, d = params[:6]
     features = np.maximum(x @ conv + b, 0).reshape(len(x), -1)
-    goals = np.broadcast_to(NEUTRAL, (len(x), 256)) if ids is None else moves.strategy(ids)
+    if ids is None:
+        goals = np.broadcast_to(NEUTRAL, (len(x), 256))
+    elif len(params) == 7:
+        goals = params[6][ids]
+    else:
+        goals = moves.strategy(ids)
     joined = np.concatenate([features, goals], axis=1)
     hidden = np.maximum(joined @ dense + c, 0)
     logits = hidden @ out + d
@@ -53,10 +65,18 @@ def gradients(params, x, y, ids=None):
     # Independent binary cross entropy for each held key.
     error = (1 / (1 + np.exp(-logits)) - y) / len(y)
     dh = (error @ params[4].T) * (hidden > 0)
-    df = (dh @ params[2].T) * (joined > 0)
-    dc = df[:, :-256].reshape(-1, 8)
-    return [x.reshape(-1, 32).T @ dc, dc.sum(0), joined.T @ dh, dh.sum(0),
-            hidden.T @ error, error.sum(0)]
+    df = dh @ params[2].T
+    # Only convolution outputs passed through ReLU. Embeddings can be negative.
+    dc = (df[:, :-256] * (joined[:, :-256] > 0)).reshape(-1, 8)
+    grads = [x.reshape(-1, 32).T @ dc, dc.sum(0), joined.T @ dh, dh.sum(0),
+             hidden.T @ error, error.sum(0)]
+    if len(params) == 7:
+        table = np.zeros_like(params[6])
+        if ids is not None:
+            np.add.at(table, ids, df[:, -256:])
+            table[0] = 0  # Silence stays exactly zero, including dropped requests.
+        grads.append(table)
+    return grads
 
 
 def balanced_order(counts, rng):
@@ -73,8 +93,10 @@ def balanced_order(counts, rng):
     return rng.permutation(np.concatenate([frames, frames + offset]))
 
 
-def train(images, y, rng, epochs, counts=None, ids=None):
+def train(images, y, rng, epochs, counts=None, ids=None, learned=False):
     params = initialize(rng)
+    if learned:
+        params.append(initial_embeddings())
     # Adam moments per weight.
     first = [np.zeros_like(p) for p in params]
     second = [np.zeros_like(p) for p in params]
@@ -179,9 +201,11 @@ def goals_for(paths, keys, writer, split):
 
 def save(path, params, images, steering_gain, conditioned=False):
     # Embed one training pair and its raw logits for the Rust loader.
-    data = dict(weights=[p.ravel().tolist() for p in params],
+    data = dict(weights=[p.ravel().tolist() for p in params[:6]],
                 check=(images[125:131:5, 0] * 64).astype(int).ravel().tolist(),
                 logits=forward(params, patches(images[130:131]))[2][0].tolist())
+    if len(params) == 7:
+        data["embeddings"] = dict(zip(moves.NAMES, params[6].tolist()))
     if conditioned:
         data["drift_check"] = forward(params, patches(images[130:131]), np.array([4]))[2][0].tolist()
     if steering_gain != 1:
@@ -192,15 +216,20 @@ def save(path, params, images, steering_gain, conditioned=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--learned", action="store_true", help="learn manoeuvre vectors with the CNN")
     source.add_argument("--intent", action="store_true", help="train with offline manoeuvre estimates")
     source.add_argument("--control", action="store_true", help="same laps and sampling without requests")
     source.add_argument("--pool", action="store_true", help="balance campaign maps by frame count")
     source.add_argument("--multi", action="store_true", help="use augmented A01–A03 samples")
     source.add_argument("--tmx", action="store_true", help="include the A01 Exchange corpus")
     parser.add_argument("--epochs", type=int)
+    parser.add_argument("--seed", type=int, default=42, help="CNN initialisation and sample order")
     parser.add_argument("--steering-gain", type=float, help="scale digital steering demand")
     args = parser.parse_args()
-    expanded = args.tmx or args.multi or args.pool or args.intent or args.control
+    if args.seed < 0:
+        parser.error("seed must be non-negative")
+    conditioned = args.intent or args.learned
+    expanded = args.tmx or args.multi or args.pool or conditioned or args.control
     epochs = args.epochs if args.epochs is not None else (6 if expanded else 12)
     if epochs < 1:
         parser.error("epochs must be positive")
@@ -208,10 +237,9 @@ def main():
     if not np.isfinite(gain) or gain <= 0:
         parser.error("steering gain must be positive and finite")
     counts = None
-    if args.pool or args.intent or args.control:
-        model = "pool" if args.pool else "intent" if args.intent else "control"
+    if args.pool or conditioned or args.control:
+        model = next(name for name in ("pool", "control", "learned", "intent") if getattr(args, name))
         training, held_out = pool_split() if args.pool else moves.split(ROOT)
-        (ROOT / model).mkdir(exist_ok=True)
         # load() concatenates whole laps in map order, before mirroring.
         counts = [sum(p.stat().st_size // 801 for p in training if p.parent == directory)
                   for directory in dict.fromkeys(p.parent for p in training)]
@@ -224,6 +252,10 @@ def main():
         manifest = Path(__file__).with_name("smoke") / "a01-tmx.txt"
         exchange = [int(line.split()[0]) for line in manifest.read_text().splitlines()] if args.tmx else []
         training, held_out = split(exchange)
+    if args.seed != 42:
+        model = f"{model}/seed-{args.seed}"
+    if expanded or args.seed != 42:
+        (ROOT / model).mkdir(parents=True, exist_ok=True)
     images, keys = load(training)
     validation, labels = load(held_out)
     print(f"Training on {len(training)} laps, validating on {len(held_out)}")
@@ -232,18 +264,18 @@ def main():
     x = np.concatenate([images, images[:, :, :, ::-1]])
     y = np.concatenate([keys, keys[:, [0, 1, 3, 2]]])
     ids = None
-    if args.intent:
+    if conditioned:
         with (ROOT / model / "windows.csv").open("w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(["split", "map", "lap", "request_ms", "delivery_ms", "duration_ms", "estimate"])
             goals = goals_for(training, keys, writer, "train")
             valid = goals_for(held_out, labels, writer, "validation")
         ids = np.concatenate([goals, moves.MIRROR[goals]])
-    for epoch, params in train(x, y, np.random.default_rng(42), epochs, counts, ids):
+    for epoch, params in train(x, y, np.random.default_rng(args.seed), epochs, counts, ids, args.learned):
         report(f"validation epoch {epoch}", predict(params, validation), labels)
         if expanded:
-            save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain, args.intent)
-    if args.intent:
+            save(ROOT / f"{model}/epoch-{epoch}.json", params, images, gain, conditioned)
+    if conditioned:
         for name, requests in [("offline estimates", valid), ("neutral", np.zeros_like(valid)),
                                ("opposite direction", moves.MIRROR[valid]),
                                ("turn without drift", np.where(valid >= 4, valid - 2, valid))]:
@@ -254,7 +286,7 @@ def main():
                 brake = 1 / (1 + np.exp(-logits[drift, 1]))
                 print(f"  candidate drift windows mean brake probability={brake.mean():.3f}")
     report("train", predict(params, images), keys)
-    save(ROOT / f"{model}.json", params, images, gain, args.intent)
+    save(ROOT / f"{model}.json", params, images, gain, conditioned)
 
 
 if __name__ == "__main__":

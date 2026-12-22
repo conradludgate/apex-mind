@@ -48,6 +48,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if flag == "--multi" => (Some("multi"), rest),
         Some((flag, rest)) if flag == "--pool" => (Some("pool"), rest),
         Some((flag, rest)) if flag == "--intent" => (Some("intent"), rest),
+        Some((flag, rest)) if flag == "--learned" => (Some("learned"), rest),
         Some((flag, rest)) if flag == "--control" => (Some("control"), rest),
         _ => (None, args),
     };
@@ -56,14 +57,14 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         _ => ("a01", rest),
     };
     let assets = dir.join("..").join(map);
-    let (request, rest) = parse_request(rest, name == Some("intent"))?;
+    let (request, rest) = parse_request(rest, matches!(name, Some("intent" | "learned")))?;
     let watch = rest == ["--watch"];
     let record = match rest {
         [] => false,
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --control] [MAP] [--request MS GOAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --control] [MAP] [--request MS GOAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -79,12 +80,11 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         .map(|n| super::imitation::Cnn::load(&dir.join(format!("{n}.json"))))
         .transpose()?;
     let mut driver = Driver::default();
-    let output = assets.join(name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive")));
-    let output = if let Some(Request { start, goal }) = request {
-        assets.join(format!("intent-drive-{start}-{goal:?}"))
-    } else {
-        output
-    };
+    let mut recording = name.map_or_else(|| "drive".to_owned(), |n| format!("{n}-drive"));
+    if let Some(Request { start, goal }) = request {
+        recording.push_str(&format!("-{start}-{goal:?}"));
+    }
+    let output = assets.join(recording);
     let output = if watch {
         output.with_extension("chase")
     } else {
@@ -181,7 +181,7 @@ fn start(seed: &mut u64) -> (f32, f32) {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --control] [--request MS GOAL] [--chase | --low | --high]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --control] [--request MS GOAL] [--chase | --low | --high]"
                 .into(),
         );
     };
@@ -189,10 +189,14 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         [flag, rest @ ..] if flag == "--multi" => ("multi.json", rest),
         [flag, rest @ ..] if flag == "--pool" => ("pool.json", rest),
         [flag, rest @ ..] if flag == "--intent" => ("intent.json", rest),
+        [flag, rest @ ..] if flag == "--learned" => ("learned.json", rest),
         [flag, rest @ ..] if flag == "--control" => ("control.json", rest),
         _ => ("tmx.json", options),
     };
-    let (request, options) = parse_request(options, model_path == "intent.json")?;
+    let (request, options) = parse_request(
+        options,
+        matches!(model_path, "intent.json" | "learned.json"),
+    )?;
     let (camera, pitch) = match options {
         [] => ("elevated", 0.),
         [s] if s == "--chase" => ("chase", 0.),

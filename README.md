@@ -302,3 +302,29 @@ after the request starts. Choose `neutral`, `straight`, `left`, `right`,
 Use `--control` instead of `--intent` without a request for the comparison.
 The live driver never reads replay poses or inferred labels. See the
 [conditioning experiment](docs/design.md#manoeuvre-conditioning-experiment).
+
+### Compare learned and fixed manoeuvre vectors
+
+Reuse the `--dataset --intent` samples above. The `--learned` model trains
+the five manoeuvre vectors jointly with System One. It saves the named
+vectors in `local/a01/learned.json`. The `--intent` model keeps the fixed
+vectors. Both accept the same commands.
+
+```sh
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+cargo build --locked --release --example a01
+for model in intent learned; do
+    python3 crates/trackmania/train.py --"$model"
+    for map in $(awk '{print $1}' crates/trackmania/smoke/campaign.txt); do
+        target/release/examples/a01 --evaluate "$map" 4 2026 --"$model"
+    done
+    for goal in neutral left right drift-left drift-right; do
+        target/release/examples/a01 --evaluate a03 8 73 --"$model" --request 3000 "$goal"
+    done
+done
+```
+
+For additional offline comparisons, add `--seed 43`, `--seed 44` or
+`--seed 45` to either training command. These write separate models under
+`local/a01/<model>/seed-<number>.json`. The live commands use the default
+seed 42 model. See the [paired results](docs/design.md#learned-manoeuvre-embeddings).

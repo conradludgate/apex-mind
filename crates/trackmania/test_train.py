@@ -135,6 +135,41 @@ class TrainingTests(unittest.TestCase):
             p.flat[i] = value
             self.assertAlmostEqual((above - below) / 2e-6, g.flat[i], places=6)
 
+    def test_learned_gradient_accumulates_repeated_negative_entries(self):
+        rng = np.random.default_rng(9)
+        params = [p.astype(float) for p in train.initialize(rng)]
+        table = train.initial_embeddings().astype(float)
+        params.append(table)
+        x = train.patches(rng.random((4, 2, 20, 40)))
+        y = rng.integers(0, 2, size=(4, 4))
+        ids = np.array([0, 2, 2, 5])
+        gradient = train.gradients(params, x, y, ids)[-1]
+        self.assertFalse(gradient[[0, 1, 3, 4]].any())
+        col = np.argmax(np.where(table[2] < 0, abs(gradient[2]), 0))
+        self.assertGreater(abs(gradient[2, col]), 1e-6)
+
+        def loss(delta):
+            table[2, col] += delta
+            logits = train.forward(params, x, ids)[2]
+            table[2, col] -= delta
+            return (np.logaddexp(0, logits) - y * logits).sum() / len(y)
+
+        numeric = (loss(1e-6) - loss(-1e-6)) / 2e-6
+        self.assertAlmostEqual(gradient[2, col], numeric, places=6)
+
+    def test_embeddings_update_and_keep_silence_zero(self):
+        rng = np.random.default_rng(7)
+        images = rng.random((60, 2, 20, 40), dtype=np.float32)
+        ids = np.arange(len(images)) % 6
+        y = rng.integers(0, 2, size=(len(ids), 4)).astype(np.float32)
+        _, params = next(train.train(images, y, rng, 1, ids=ids, learned=True))
+        self.assertFalse(params[-1][0].any())
+        self.assertTrue(np.all(np.any(params[-1][1:] != train.initial_embeddings()[1:], axis=1)))
+        original = train.predict(params, images, ids)
+        mirrored = train.predict(params, images[:, :, :, ::-1], moves.MIRROR[ids])
+        np.testing.assert_allclose(original, mirrored[:, [0, 1, 3, 2]])
+        np.testing.assert_allclose(original[::6], train.predict(params, images)[::6])
+
     def test_mirroring_swaps_steering(self):
         rng = np.random.default_rng(7)
         params = train.initialize(rng)

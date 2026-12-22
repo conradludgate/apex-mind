@@ -1,6 +1,10 @@
 //! Both ghost collection and live inference use the same pixel reduction.
 use super::{RenderResult, WIDTH, policy::asphalt};
-use std::{collections::VecDeque, fs, path::Path};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs,
+    path::Path,
+};
 
 pub fn image(pixels: &[u8]) -> [u8; 800] {
     let mut mask = [0; 800];
@@ -25,6 +29,7 @@ struct Model {
     logits: [f32; 4],
     steering_gain: Option<f32>,
     drift_check: Option<[f32; 4]>,
+    embeddings: Option<BTreeMap<Goal, Vec<f32>>>,
 }
 
 fn linear<const N: usize>(x: &[f32], weights: &[f32], bias: &[f32]) -> [f32; N] {
@@ -61,7 +66,8 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Goal {
     Neutral,
     Straight,
@@ -84,13 +90,23 @@ impl Goal {
         })
     }
 
-    fn strategy(self, mirror: bool) -> [f32; 256] {
+    fn mirrored(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::DriftLeft => Self::DriftRight,
+            Self::DriftRight => Self::DriftLeft,
+            _ => self,
+        }
+    }
+
+    fn fixed(self) -> [f32; 256] {
         let mut values = [0.; 256];
         match self {
             Self::Neutral => (),
             Self::Straight => values[..16].fill(1.),
             _ => {
-                let left = matches!(self, Self::Left | Self::DriftLeft) ^ mirror;
+                let left = matches!(self, Self::Left | Self::DriftLeft);
                 let offset = if left { 16 } else { 32 };
                 values[offset..offset + 16].fill(1.);
                 if matches!(self, Self::DriftLeft | Self::DriftRight) {
@@ -102,7 +118,30 @@ impl Goal {
     }
 }
 
+type Strategies = [[f32; 256]; 6];
+
+fn strategies(table: Option<&BTreeMap<Goal, Vec<f32>>>) -> RenderResult<Strategies> {
+    use Goal::*;
+    let goals = [Neutral, Straight, Left, Right, DriftLeft, DriftRight];
+    let Some(table) = table else {
+        return Ok(goals.map(Goal::fixed));
+    };
+    let mut rows = [[0.; 256]; 6];
+    for goal in goals {
+        let row = table.get(&goal).ok_or("missing manoeuvre embedding")?;
+        if row.len() != 256 || !row.iter().all(|v| v.is_finite()) {
+            return Err("invalid manoeuvre embedding".into());
+        }
+        rows[goal as usize].copy_from_slice(row);
+    }
+    if rows[Neutral as usize] != [0.; 256] {
+        return Err("expected zero neutral embedding".into());
+    }
+    Ok(rows)
+}
+
 pub struct Cnn {
+    strategies: Strategies,
     model: Model,
     history: VecDeque<[u8; 800]>,
     residual: f32,
@@ -123,6 +162,7 @@ impl Cnn {
         {
             return Err("invalid steering gain".into());
         }
+        let strategies = strategies(model.embeddings.as_ref())?;
         let (previous, now) = model.check.split_at(800);
         let logits = model.predict(now, previous, &[0.; 256]);
         if logits
@@ -133,7 +173,7 @@ impl Cnn {
             return Err("Rust CNN prediction disagrees with trainer".into());
         }
         if let Some(expected) = model.drift_check {
-            let logits = model.predict(now, previous, &Goal::DriftLeft.strategy(false));
+            let logits = model.predict(now, previous, &strategies[Goal::DriftLeft as usize]);
             if logits
                 .iter()
                 .zip(expected)
@@ -143,6 +183,7 @@ impl Cnn {
             }
         }
         Ok(Self {
+            strategies,
             model,
             history: VecDeque::new(),
             residual: 0.,
@@ -151,7 +192,9 @@ impl Cnn {
     pub fn keys(&mut self, pixels: &[u8], goal: Goal) -> u8 {
         let now = image(pixels);
         let previous = self.history.front().unwrap_or(&now);
-        let logits = self.model.predict(&now, previous, &goal.strategy(false));
+        let logits = self
+            .model
+            .predict(&now, previous, &self.strategies[goal as usize]);
         // Average mirrored logits with left and right swapped back.
         let flip = |frame: &[u8; 800]| {
             let mut frame = *frame;
@@ -160,9 +203,11 @@ impl Cnn {
             }
             frame
         };
-        let mirror = self
-            .model
-            .predict(&flip(&now), &flip(previous), &goal.strategy(true));
+        let mirror = self.model.predict(
+            &flip(&now),
+            &flip(previous),
+            &self.strategies[goal.mirrored() as usize],
+        );
         let logits: [f32; 4] = std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5);
         if self.history.len() == 5 {
             self.history.pop_front();
@@ -190,17 +235,38 @@ mod tests {
 
     #[test]
     fn mirroring_keeps_style_and_reverses_direction() {
-        assert_eq!(Goal::Neutral.strategy(true), [0.; 256]);
-        assert_eq!(
-            Goal::DriftLeft.strategy(true),
-            Goal::DriftRight.strategy(false)
-        );
-        assert_eq!(Goal::Right.strategy(true), Goal::Left.strategy(false));
-        assert_ne!(
-            Goal::Right.strategy(false),
-            Goal::DriftRight.strategy(false)
-        );
+        assert_eq!(Goal::Neutral.mirrored().fixed(), [0.; 256]);
+        assert_eq!(Goal::DriftLeft.mirrored().fixed(), Goal::DriftRight.fixed());
+        assert_eq!(Goal::Right.mirrored().fixed(), Goal::Left.fixed());
+        assert_ne!(Goal::Right.fixed(), Goal::DriftRight.fixed());
         assert!(Goal::parse("unknown").is_err());
+    }
+
+    #[test]
+    fn learned_strategies_use_named_rows_and_reject_malformed_tables() {
+        let mut rows = BTreeMap::new();
+        for (i, name) in [
+            "neutral",
+            "straight",
+            "left",
+            "right",
+            "drift-left",
+            "drift-right",
+        ]
+        .iter()
+        .enumerate()
+        {
+            rows.insert(Goal::parse(name).unwrap(), vec![-(i as f32); 256]);
+        }
+        let values = strategies(Some(&rows)).unwrap();
+        assert_eq!(values[Goal::DriftLeft.mirrored() as usize], [-5.; 256]);
+        rows.get_mut(&Goal::Neutral).unwrap()[0] = 1.;
+        assert!(strategies(Some(&rows)).is_err());
+        rows.insert(Goal::Neutral, vec![0.; 256]);
+        rows.insert(Goal::Right, vec![0.; 255]);
+        assert!(strategies(Some(&rows)).is_err());
+        rows.remove(&Goal::Right);
+        assert!(strategies(Some(&rows)).is_err());
     }
 
     #[test]

@@ -624,3 +624,59 @@ and drift-right 2/9. A fixed time can hit a different part of the bend
 after a start change. An A07 probe at 4,000 ms also failed for every
 request tested. System Two still needs to learn timing from the player's
 observations and practice. Keep these retrospective labels out of live play.
+
+### Learned manoeuvre embeddings
+
+Keep the five manoeuvre names and retrospective labels from the conditioning
+experiment. Give each active request its own trainable 256-value row. The
+neutral vector stays zero so silence and dropped requests remain identical.
+Initialise entries from a normal distribution with standard deviation 0.25
+using an independent seed of 101. This gives an initial root mean square
+row norm of four, matching the fixed straight and ordinary turn vectors.
+
+At the same point after the convolution, concatenate the selected row with
+the visual features. Accumulate the loss gradient from every occurrence of
+a request and update the table alongside the CNN with Adam. The embedding
+has no ReLU. Negative entries can learn. For the mirrored view, swap the
+request ID before lookup. The driver still has the same 100 ms delay.
+This learns how to represent a given instruction. Learning which meanings
+to communicate and when to send them remains a separate experiment.
+
+Use the same 70 training laps, 20 validation laps, balanced frame sampling,
+40% request dropout, steering gain and six epochs for both models. Vary
+CNN initialisation and sample order together across seeds 42–45, keeping
+dropout and embedding initialisation seeds fixed. Average the final epoch
+metrics over the four paired runs.
+
+| Validation measure | Fixed | Learned |
+| --- | ---: | ---: |
+| Exact keys with inferred requests | 69.67% | 69.53% |
+| Exact on steering frames with inferred requests | 43.27% | 43.98% |
+| Cross entropy per frame with inferred requests | 1.023 | 1.030 |
+| Exact keys with neutral input | 65.17% | 64.98% |
+| Exact on steering frames with neutral input | 18.37% | 18.33% |
+
+Learned embeddings improved the steering score in three pairs and lost
+in one. The small difference and mixed metrics give no clear overall
+winner. These inferred requests use future motion. They measure imitation
+given guidance and cannot establish planning ability.
+
+Compare seed 42 in the simulator using the same starts as the fixed-vector
+experiment. With no requests both drivers finished 6/65 trials. The fixed
+model finished 5/50 on training maps and 1/15 on unseen maps. The learned
+model finished 6/50 and 0/15 respectively.
+
+| A03 request at 3 s for 600 ms | Fixed finishes | Learned finishes |
+| --- | ---: | ---: |
+| Neutral | 7/9 | 7/9 |
+| Left | 4/9 | 3/9 |
+| Right | 4/9 | 7/9 |
+| Drift left | 1/9 | 5/9 |
+| Drift right | 2/9 | 7/9 |
+
+On the standard A03 start, drift-right produced 180 ms of braking with
+fixed vectors and 80 ms with learned vectors. Both ordinary right requests
+produced zero braking in the same delivery interval. The different policies
+can already have different approaches before the request. Finishing after
+a request does not establish that a controlled drift occurred. Test more
+bends and training seeds before choosing a default representation.
