@@ -1894,3 +1894,21 @@ it failed cleanly. A steering intervention can improve the line. The
 small GRU finished all three conditions on three of the 17 A03 starts,
 compared with two for small and one each for wide and wide GRU.
 These samples give no clear reason to replace the joint driver.
+
+### Action-conditioned visual prediction
+
+Add a training-only prediction task to the small GRU. A linear head
+reads its 128 hidden values plus the next ten recorded four-key intentions
+starting at the current frame. Given the 100 ms motor delay, these are
+the new commands that can take effect before the 300 ms target. Predict
+the change in the 5 × 10 pooled road mask over this interval. Add half
+the mean squared prediction error to the credited key loss. The first
+17 frames of each 32-frame sequence have targets. The policy never
+gets future keys or frames as input. Discard the prediction head after
+training.
+
+On the same joint step 24 replay windows and 128 updates as the small
+GRU, the additional objective produced seven clean finishes in 65 runs
+(up from four), including one A10. Both policies finished nine of 20
+forced runs. Checkpoint crossings fell from 20 to 19 on clean starts.
+These are exploratory results on the previously used seed 370943.

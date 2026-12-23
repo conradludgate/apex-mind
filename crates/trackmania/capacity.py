@@ -1,4 +1,5 @@
 """Matched System One capacity and recurrent memory experiment from joint replay."""
+import argparse
 import fcntl
 import json
 import shutil
@@ -11,6 +12,7 @@ import prediction
 import train
 
 ROOT = train.ROOT / "capacity"
+ANTICIPATION = train.ROOT / "anticipation"
 MODES = ("small", "wide", "small-gru", "wide-gru")
 MEMORY = 128
 STEPS = 128
@@ -54,7 +56,7 @@ def gru(weights, hidden):
     return np.stack([c[-1] for c in cache]) @ out, cache
 
 
-def gru_backward(weights, hidden, cache, error):
+def gru_backward(weights, hidden, cache, error, auxiliary=None):
     w, u, _, out = weights
     dx = np.empty((*hidden.shape[:2], 3*MEMORY), hidden.dtype)
     da = np.empty_like(dx)
@@ -62,6 +64,8 @@ def gru_backward(weights, hidden, cache, error):
     for t in reversed(range(len(cache))):
         prev, r, z, n, a, _ = cache[t]
         dh = dh + error[t] @ out.T
+        if auxiliary is not None:
+            dh += auxiliary[t]
         dn = dh * (1-z) * (1-n*n)
         dz = dh * (prev-n) * z * (1-z)
         dr = dn * a * r * (1-r)
@@ -100,9 +104,25 @@ def batch(laps, rng):
     return [np.stack(v, axis=1) for v in zip(*windows)]
 
 
-def fit(params, laps):
+def visual_loss(head, cache, images, keys):
+    # Predict the change in pooled masks 300 ms ahead. The last 100 ms
+    # of commands cannot yet have reached the game at the target time.
+    pooled = prediction.pool(images[:, :, 0]).reshape(*keys.shape[:2], 50)
+    target = pooled[15:] - pooled[:-15]
+    actions = np.stack([keys[i:i+len(target)] for i in range(10)], axis=2)
+    state = np.stack([entry[-1] for entry in cache])
+    features = np.concatenate([state[:-15], actions.reshape(*target.shape[:2], 40)], axis=2)
+    error = (features @ head - target) / target.size
+    upstream = np.zeros_like(state)
+    upstream[:-15] = error @ head[:MEMORY].T
+    grad = features.reshape(-1, MEMORY+40).T @ error.reshape(-1, 50)
+    return upstream, grad
+
+
+def fit(params, laps, *, visual=False):
     rng = np.random.default_rng(78434)
-    first, second = [[np.zeros_like(p) for p in params] for _ in range(2)]
+    weights = params + ([np.zeros((MEMORY+40, 50), np.float32)] if visual else [])
+    first, second = [[np.zeros_like(p) for p in weights] for _ in range(2)]
     for step in range(1, STEPS+1):
         images, keys, signals, credit = batch(laps, rng)
         x = train.patches(images.reshape(-1, 2, 20, 40))
@@ -114,10 +134,13 @@ def fit(params, laps):
         error = (1/(1+np.exp(-logits)) - keys.reshape(-1, 4)) * credit.reshape(-1, 1) / credit.sum()
         extra, recurrent = 0, []
         if len(params) > 6:
-            dh, recurrent = gru_backward(params[6:], sequence, cache, error.reshape(keys.shape))
+            aux, grad = visual_loss(weights[-1], cache, images, keys) if visual else (None, None)
+            dh, recurrent = gru_backward(params[6:], sequence, cache, error.reshape(keys.shape), aux)
+            if visual:
+                recurrent.append(grad)
             extra = dh.reshape(hidden.shape)
         grads, _ = train.cnn_gradients(params, x, joined, hidden, error, extra)
-        train.adam(params, first, second, grads + recurrent, step, .00005)
+        train.adam(weights, first, second, grads + recurrent, step, .00005)
 
 
 def save(path, params, images):
@@ -132,8 +155,13 @@ def save(path, params, images):
 
 
 def main():
-    ROOT.mkdir(exist_ok=True)
-    with (ROOT / "writer.lock").open("a") as lock, (joint.ROOT / "writer.lock").open("a") as source_lock:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--anticipation", action="store_true",
+                        help="fit the small GRU with a training-only visual prediction head")
+    args = parser.parse_args()
+    root = ANTICIPATION if args.anticipation else ROOT
+    root.mkdir(exist_ok=True)
+    with (root / "writer.lock").open("a") as lock, (joint.ROOT / "writer.lock").open("a") as source_lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         fcntl.flock(source_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
         source = (joint.ROOT / "current").resolve(strict=True)
@@ -142,13 +170,14 @@ def main():
         base = [np.array(w, np.float32).reshape(p.shape) for w, p in
                 zip(raw, train.initialize(np.random.default_rng(42)), strict=True)]
         laps = list(corpus(source, state))
-        with continuous.staging(ROOT) as folder:
+        with continuous.staging(root) as folder:
             for name in ("model.json", "direct.json", "forecast.json"):
                 shutil.copyfile(source / name, folder / name)
-            for mode in MODES:
+            for mode in (("small-gru",) if args.anticipation else MODES):
                 params = initialize(base, mode.startswith("wide"), mode.endswith("-gru"))
-                fit(params, laps)
-                save(folder / f"{mode}.json", params, laps[0][0])
+                fit(params, laps, visual=args.anticipation)
+                filename = "predictive.json" if args.anticipation else f"{mode}.json"
+                save(folder / filename, params, laps[0][0])
                 print(mode, sum(p.size for p in params), "parameters", flush=True)
             continuous.publish(folder, dict(parent=source.name, step=state["step"],
                                             laps=len(laps)//2, updates=STEPS))

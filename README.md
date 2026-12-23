@@ -768,3 +768,11 @@ The driver and evaluator accept `--small`, `--wide`, `--small-gru` and
 `--wide-gru`. For example, `--evaluate a03 4 370943 --small-gru --force-left`
 tests five starts after a forced steering input. Run `capacity_report.py`
 without arguments to compare the saved CSVs under `local/evaluation/capacity`.
+
+### Train the small GRU to anticipate visual change
+
+Use the joint practice snapshot and replay buffer from the four-way
+comparison. Run `python3 crates/trackmania/capacity.py --anticipation`
+and drive with `target/release/examples/a01 --drive --anticipation a03`.
+This [visual prediction experiment](docs/design.md#action-conditioned-visual-prediction)
+writes a separate snapshot under `local/a01/anticipation/current`.

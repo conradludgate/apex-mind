@@ -33,6 +33,22 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_visual_prediction_uses_only_commands_arriving_before_target(self):
+        images = np.zeros((16, 1, 2, 20, 40), np.float32)
+        images[-1, :, 0] = 1
+        keys = np.zeros((16, 1, 4), np.float32)
+        cache = [(np.ones((1, capacity.MEMORY), np.float32),)] * 16
+        head = np.full((capacity.MEMORY + 40, 50), .001, np.float32)
+        keys[9:, :, 3] = 1
+        upstream, grad = capacity.visual_loss(head, cache, images, keys)
+        self.assertTrue(upstream[0].any())
+        self.assertFalse(upstream[1:].any())
+        self.assertTrue(grad[-1].any())
+        keys[10:] = 0
+        actual = capacity.visual_loss(head, cache, images, keys)
+        np.testing.assert_array_equal(actual[0], upstream)
+        np.testing.assert_array_equal(actual[1], grad)
+
     def test_capacity_variants_start_with_matching_policy(self):
         rng = np.random.default_rng(449)
         base = train.initialize(rng)

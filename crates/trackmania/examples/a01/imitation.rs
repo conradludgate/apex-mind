@@ -389,6 +389,7 @@ impl Cnn {
             "small" | "wide" | "small-gru" | "wide-gru" => Some(name),
             _ => None,
         };
+        let needs_gru = name == "anticipation" || name.ends_with("-gru");
         let solo = matches!(name, "opening-solo" | "distilled");
         let (dir, name, period) = if capacity.is_some() {
             folder = dir.join("capacity/current").canonicalize()?;
@@ -404,6 +405,7 @@ impl Cnn {
                 | "distilled"
                 | "apprentice"
                 | "joint"
+                | "anticipation"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -411,7 +413,10 @@ impl Cnn {
                 _ => name,
             };
             folder = dir.join(root).join("current").canonicalize()?;
-            if matches!(name, "opening" | "apprentice" | "joint") {
+            if matches!(
+                name,
+                "opening" | "apprentice" | "joint" | "anticipation"
+            ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
             (folder.as_path(), "predictive", 20)
@@ -469,7 +474,7 @@ impl Cnn {
         } else {
             (8, 32)
         };
-        if model.gru.is_some() != capacity.is_some_and(|m| m.ends_with("-gru")) {
+        if model.gru.is_some() != needs_gru {
             return Err("unexpected recurrent mode".into());
         }
         if let Some(gru) = &model.gru {
