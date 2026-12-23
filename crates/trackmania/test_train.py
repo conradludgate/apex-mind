@@ -11,6 +11,7 @@ import train
 import direct
 import openings
 import distill
+import joint
 import feedback
 import continuous
 import continuous_report
@@ -30,6 +31,61 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_joint_credit_masks_forced_keys_and_inflight_actions(self):
+        best = {}
+        awards = joint.praise("a03", (6000, 0, 0), "right", best)
+        self.assertEqual([a["goal"] for a in awards], ["right/a03/gate-1", "recovery"])
+        credit = joint.credit(dict(direction="right", awards=awards), 400)
+        self.assertFalse(credit[200:212].any())
+        self.assertEqual(credit[212], .5)
+        self.assertEqual(credit[294], .5)
+        self.assertFalse(credit[295:].any())
+        self.assertEqual(len(joint.praise("a03", (20000, 0, 0), "left", best)), 1)
+        self.assertEqual(len(joint.praise("a03", (6000, 0, 0), None, best)), 1)
+        self.assertEqual(joint.praise("a03", (0, 0, 0), "right", best), [])
+
+    def test_planner_gradient_through_student_matches_finite_difference(self):
+        rng = np.random.default_rng(23)
+        student = [w.astype(float) for w in train.initialize(rng)]
+        x = rng.normal(size=(3, 171, 32))
+        keys = rng.integers(0, 2, (3, 4))
+        logits = rng.normal(size=(3, 4))
+        vectors = np.zeros((3, 256))
+        vectors[:, :4] = np.tanh(logits / 2)
+        _, upstream = train.backward(student, x, keys, vectors=vectors)
+        grad = joint.message_gradient(vectors, upstream)
+
+        def loss(z):
+            vectors[:, :4] = np.tanh(z / 2)
+            out = train.forward(student, x, vectors=vectors)[2]
+            return (np.logaddexp(0, out) - keys * out).sum() / len(out)
+
+        step = rng.normal(size=logits.shape) * 1e-6
+        numeric = (loss(logits + step) - loss(logits - step)) / 2e-6
+        self.assertAlmostEqual(numeric, (grad * step).sum() / 1e-6, places=7)
+
+    def test_joint_episode_updates_both_models_even_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rng = np.random.default_rng(21)
+            data = rng.integers(0, 65, (360, 801), dtype=np.uint8)
+            data[:, 0] = 9
+            with continuous.staging(root) as base:
+                data.tofile(base / "lap-0.samples")
+                images, _ = train.lap(base / "lap-0.samples")
+                continuous.save(base, transformer.initialize(42), train.initialize(rng),
+                                np.zeros((211, 150), np.float32), images)
+                (base / "model.json").write_text("[]")
+                continuous.publish(base, dict(step=0, best={}, history=[], replay={"lap-0.samples": {}}))
+            with patch.object(continuous, "collect", return_value=((0, 0, 0), data)), \
+                    patch("builtins.print"):
+                joint.step(root, ["a03"])
+            for name in ("direct.json", "forecast.json", "predictive.json"):
+                self.assertNotEqual(json.loads((base / name).read_text())["weights"],
+                                    json.loads((root / "current" / name).read_text())["weights"])
+            state = json.loads((root / "current/state.json").read_text())
+            self.assertEqual(list(state["replay"]), ["lap-0.samples"])
+
     def test_distillation_replays_successes_and_resumes_after_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

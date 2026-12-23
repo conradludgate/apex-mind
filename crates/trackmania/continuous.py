@@ -63,11 +63,13 @@ def bootstrap(root, base, successes):
         publish(folder, dict(step=0, successes=0, history=[]))
 
 
-def collect(track, seed, gain, variant=None):
+def collect(track, seed, gain, variant=None, direction=None):
     mode = str(gain) if gain is not None else "paired"
     args = [practice.BINARY, "--experience", track, str(seed), mode]
     if variant:
         args.append(variant)
+    if direction:
+        args.append("--force-" + direction)
     result = subprocess.run(args, stdout=subprocess.PIPE, check=True)
     splits = struct.unpack_from("<III", result.stdout)
     samples = np.frombuffer(result.stdout, np.uint8, offset=12).reshape(-1, 801)

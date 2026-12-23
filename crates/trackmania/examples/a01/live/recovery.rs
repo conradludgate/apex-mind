@@ -8,7 +8,15 @@ const RELEASE: usize = START + 240;
 const FEEDBACK: usize = RELEASE + DELAY_TICKS * TICK_MS;
 const TIMES: [usize; 3] = [FEEDBACK, FEEDBACK + 1000, FEEDBACK + 2000];
 
-fn disturb(ms: usize, keys: u8, direction: u8) -> u8 {
+pub(super) fn intervention(options: &[String]) -> (u8, &[String]) {
+    match options {
+        [rest @ .., flag] if flag == "--force-left" => (4, rest),
+        [rest @ .., flag] if flag == "--force-right" => (8, rest),
+        _ => (0, options),
+    }
+}
+
+pub(super) fn disturb(ms: usize, keys: u8, direction: u8) -> u8 {
     if direction != 0 && (START..RELEASE).contains(&ms) {
         keys & 3 | direction
     } else {

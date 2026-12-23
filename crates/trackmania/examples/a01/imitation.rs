@@ -360,6 +360,7 @@ impl Cnn {
                 | "opening-solo"
                 | "distilled"
                 | "apprentice"
+                | "joint"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -367,7 +368,7 @@ impl Cnn {
                 _ => name,
             };
             folder = dir.join(root).join("current").canonicalize()?;
-            if matches!(name, "opening" | "apprentice") {
+            if matches!(name, "opening" | "apprentice" | "joint") {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
             (folder.as_path(), "predictive", 20)

@@ -1773,3 +1773,60 @@ from 8 to 7. The fastest successful A03 time improved from 40.95 to
 34.61 seconds. Keep the original pair available for reliability.
 A next experiment could mix solo and conditioned updates, checking both
 drivers on validation starts before replacing the pair.
+
+### Continuous joint practice
+
+The planner needs to learn which delayed messages help the current
+student reproduce successful behaviour. Each paired attempt updates
+the visual forecast from observed frames, including failures. It also
+supplies two action updates. Rehearse the current rewarded attempt
+and a random buffer entry. If there was no reward, draw both from
+the buffer. Keep the imported finishes and separate rotating sets
+of eight new finishes and eight partial successes.
+
+Sample 256 intentions per update with probability proportional to the
+four-second retrospective credit. Imported finishes use uniform credit.
+Randomly mirror the sequence and drop the strategy on a quarter of
+sampled frames for solo practice. For the remaining frames, propagate
+the CNN's key loss through the four delivered intent values into
+the transformer that produced them 600 ms earlier. Replay each causal
+six-second memory block from its boundary. The prediction residual has
+its own visual objective. Gradients stop at the residual, the discrete
+keyboard, the recalled opening and the environment. This is imitation
+of rewarded joint actions. It can also reinforce incidental mistakes.
+
+The Trackmania adapter cycles through clean, forced left, clean and
+forced right rounds. Override steering intentions from 4.00 to 4.24 s,
+preserving pedals. Exclude those frames from action training. Keep the
+100 ms motor delay and 50 Hz decision rate. Award normal checkpoint
+and finish praise with personal bests separated by disturbance. Add
+0.3 praise for the first objective within 12 seconds after steering
+control returns at 4.34 s. This measures continued progress after a
+disturbance. A car can earn it while still far from its original line.
+
+**First experiment.** Start from the ten-import apprentice and run
+eight attempts each on A03, A04 and A12. Seven finishes and eight
+partial attempts earned credit, including six recovery bonuses.
+The 24 updates changed both networks and the visual prediction head.
+Compare the resulting pair against the initial apprentice with standard
+spawn and four random starts per map (370943). Repeat those starts with
+each steering disturbance on A03 and A04. Evaluation never updates
+the models.
+
+| Matched sample | Apprentice | Joint |
+| --- | ---: | ---: |
+| Campaign finishes | 6/65 | 6/65 |
+| Campaign checkpoint crossings | 19 | 15 |
+| Forced A03 finishes | 3/10 | 5/10 |
+| Forced A04 finishes | 3/10 | 3/10 |
+| Unseen A13–A15 finishes | 0/15 | 0/15 |
+| Earlier A03 starts, finishes | 8/17 | 7/17 |
+| Earlier A04 starts, finishes | 7/17 | 4/17 |
+
+Both extra forced finishes were on A03. All six prior forced finishes
+survived. A13 checkpoint crossings rose from two to three, while A01
+lost all three. On the earlier sample (256197 and 586023, counting
+standard spawn once per track), the fastest A03 finish improved from
+34.61 to 30.79 seconds. Fewer starts succeeded overall. These small
+samples suggest a recovery benefit on A03, with no reliable improvement
+in general driving. Keep the apprentice checkpoint for comparison.

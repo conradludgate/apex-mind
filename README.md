@@ -729,3 +729,22 @@ This resumes from `local/a01/apprentice/current`, updates the CNN after
 each attempt and keeps System Two fixed. Use `--drive --apprentice a04`
 to enable System Two with the updated student. The original `--opening`
 and `--rewarded` snapshots remain independent.
+
+### Continuous joint practice
+
+After `distill.py` has finished importing practice runs, use the paired
+student and planner as the starting point for [joint learning](docs/design.md#continuous-joint-practice).
+Keep both snapshots fixed while comparing them.
+
+```sh
+cargo build --release --example a01
+python3 crates/trackmania/joint.py --episodes 24 --maps a03 a04 a12
+python3 crates/trackmania/joint_report.py --evaluate
+target/release/examples/a01 --drive --joint a04
+```
+
+Use `joint.py --forever` to resume until interrupted. The trainer publishes
+both controllers together under `local/a01/joint/current` after each attempt.
+Only training maps are accepted. The report runs five matched starts per
+campaign map plus left and right steering disturbances on A03 and A04.
+Omit `--evaluate` to reread the saved CSVs in `local/evaluation/joint`.
