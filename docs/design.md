@@ -2937,3 +2937,91 @@ did not translate into better driving. Before adding maps, investigate
 denser feedback that can be obtained from the agent's own experience
 and test whether System One can learn when to discount an unreliable
 forecast.
+
+#### Intrinsic motivation and learned trust
+
+Continue from the three-demonstration learner with no further examples.
+Carry forward both networks, actor optimizer history, critic, replay and
+round counter. Add a progress recognizer and a trainable gate in System
+One. Persist their state with the learner. Every attempt starts at the
+beginning with a randomized position and speed. A virtual checkpoint
+only awards feedback. It never saves or restores a driving state.
+
+**Temporary feedback.** The A01 scorer awards 0.01 on first entry into
+each of 16 circles around the first official checkpoint. Radii decrease
+from 800 m to 50 m at 50 m intervals. This measures approach and can
+reward off-road shortcuts. The first six continuation rounds receive
+full credit, followed by three rounds at 75%, 50% and 25%. Starting in
+the tenth round, crossings serve only as evaluation labels. Official
+rewards stay at 0.2, 0.2 and 1 for the two checkpoints and finish.
+Only the environment sees position. Neither network gets gate counts,
+route information or simulator access.
+
+**Recognizing progress.** Every 200 ms, pool the rendered road mask
+to 20 × 10 and append its change over 100 ms. A separate 64-unit MLP
+learns to predict the fraction of virtual gates already reached from
+these observations. The critic still estimates future discounted reward.
+Score all four drives with the previous recognizer before fitting it on
+the batch. Stop fitting when the temporary rewards expire. Clip estimates
+to [0, 1] and pay 0.05 times each increase over the episode's best estimate,
+using the first estimate as the starting point. Revisiting a score earns
+nothing. Recognition errors can still generate false rewards.
+
+**Curiosity.** Remember the initial pooled image and any later image
+whose mean squared pixel difference from every remembered image exceeds
+0.01 on the unit scale. Each new image earns 0.001 up to 0.02 per drive.
+This rewards visual exploration even without external feedback. It
+cannot distinguish useful discovery from a novel crash. Both intrinsic
+bonuses enter the same delayed return calculation as official rewards.
+
+**Trust.** System Two keeps sending a plan and forecast at 10 Hz with
+600 ms latency. Every 20 ms, System One applies a sigmoid to a learned
+linear combination of the 32 message components and 32 current forecast
+residuals plus a bias. This scalar scales both halves of the input to
+the motor policy. The two mirror views share weights and compute their
+own gates. The gate begins at 0.5 and learns from action returns through
+PPO, with a separate Adam rate of 0.01. Policy gradients also flow
+through the gate into the planner. The auxiliary forecast loss remains
+active even if advice is discounted. Motor latency remains 100 ms.
+The gate measures influence, without a calibrated probability of success.
+
+#### A01 continuation results
+
+Rounds 13–24 added 48 autonomous drives. The motor network, planner
+and trust weights all changed in every round. During the 36 attempts
+with temporary feedback the car reached the first official checkpoint
+five times and the second once. None of the final 12 attempts reached
+the first checkpoint. No practice drive finished. The starts and
+exploration noise changed each round, so this does not isolate the
+effect of fading rewards.
+
+All 48 drives earned the maximum novelty bonus. Estimated progress
+added 0.0252 on average. On the final 12 drives the recognizer had
+mean squared error 0.0248 against actual fractions reached. Predicting
+the average fraction at each elapsed time from the first 36 drives
+scored 0.0163. A single short view can look similar at different points
+on the road. Test a recurrent recognizer and novelty relative to
+previous drives before expanding the curriculum.
+
+On the five reference trajectories from the previous experiment, the
+mean gate after delivery was 46.6% with the middle 90% between 34.3%
+and 56.3% across both views. Panel 7 below compares the same round 24
+policy at different influence settings on 20 clean and 80 disturbed
+drives per setting. The round 12 rows use the earlier panel results.
+
+| Round and influence | First checkpoint | Second checkpoint | Finish |
+| --- | ---: | ---: | ---: |
+| 12 full | 3 | 0 | 0 |
+| 12 muted | 15 | 2 | 0 |
+| 24 learned | 14 | 0 | 0 |
+| 24 full | 2 | 2 | 0 |
+| 24 fixed half | 9 | 1 | 0 |
+| 24 muted | 15 | 3 | 0 |
+
+Learned trust reached checkpoint one on 2/20 clean and 12/80 disturbed
+drives. Muting reached it on 3/20 and 12/80 respectively. Learned
+scaling helped early progress compared with full and half influence.
+The muted policy still reached further. With zero clean finishes,
+conditional recovery remains undefined. This single run changes
+multiple training signals together and cannot attribute improvements
+to curiosity or progress recognition individually.

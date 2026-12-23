@@ -70,6 +70,9 @@ class Value:
         # Retain weights across curriculum stages. Restart Adam at each stage.
         x = np.concatenate([ep.observations for ep in episodes])
         y = np.concatenate([ep.returns(horizon) for ep in episodes])
+        self.fit_targets(x, y, epochs)
+
+    def fit_targets(self, x, y, epochs):
         first, second = [[np.zeros_like(p) for p in self.params] for _ in range(2)]
         w, b, out, bias = self.params
         step = 0

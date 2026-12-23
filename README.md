@@ -993,3 +993,22 @@ and writes to `local/evaluation/together`. Use `--test` after additional
 practice to refresh the report. Without arguments the script reads
 the latest matching report. The Rust example accepts `--deep-seed`,
 `--deep-together` and `--deep-muted` with `--drive` or `--evaluate` on A01.
+
+## Continuing A01 without further demonstrations
+
+With a completed joint practice round and the live A01 fixtures, run
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/motivation.py --practice 12 --test
+python3 crates/trackmania/motivation.py
+```
+
+The first invocation continues from `local/a01/together/state.npz`.
+Later runs resume `local/a01/motivation/state.npz`, including the
+[temporary reward schedule](docs/design.md#intrinsic-motivation-and-learned-trust).
+Each round adds four drives. No ghost samples are loaded. Use
+`--test` to refresh the matched panel in `local/evaluation/motivation`
+or omit arguments to read the report. For A01 `--drive` and `--evaluate`,
+`--deep-curious` uses learned trust. The same weights also support
+`--deep-full`, `--deep-half` and `--deep-quiet` for fixed planner influence.

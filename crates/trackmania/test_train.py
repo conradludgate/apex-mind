@@ -10,6 +10,7 @@ import numpy as np
 import train
 import deep
 import together
+import motivation
 import ppo
 import school
 import scheduler
@@ -1041,6 +1042,70 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class MotivationTests(unittest.TestCase):
+    def test_policy_gradient_through_gate_and_planner(self):
+        params = [p.astype(float) for p in together.initial()] + [np.linspace(-.2, .2, 65)]
+        masks = np.random.default_rng(5).integers(0, 65, (55, 800))
+        error = np.zeros((55, 4))
+        error[30:, 2] = 1
+        grads = motivation.sequence(params, masks, error)
+        for weight, grad in zip(params[-2:], grads[-2:], strict=True):
+            i = abs(grad).argmax()
+            self.assertGreater(abs(grad.flat[i]), 0)
+            eps = 1e-4
+            weight.flat[i] += eps
+            high = (motivation.sequence(params, masks) * error).sum()
+            weight.flat[i] -= 2*eps
+            low = (motivation.sequence(params, masks) * error).sum()
+            weight.flat[i] += eps
+            self.assertAlmostEqual((high-low)/(2*eps), grad.flat[i], delta=.002)
+
+    def test_repeated_views_and_regained_progress_pay_once(self):
+        views = np.array([[0.], [1.], [0.], [1.]])
+        events = list(motivation.intrinsic(views, [0., .5, .25, .5]))
+        self.assertEqual(events, [(1, .001, .025), (2, 0., 0.), (3, 0., 0.)])
+        events = list(motivation.intrinsic(np.eye(50), np.linspace(0, 1, 50)))
+        self.assertAlmostEqual(sum(n for _, n, _ in events), .02)
+        self.assertAlmostEqual(sum(p for _, _, p in events), .05)
+
+    def test_progress_uses_prior_batch_and_stops_receiving_labels(self):
+        model = motivation.value.Value(400, 3)
+        row = dict(masks=np.zeros((31, 800), np.uint8), gates=[200], splits=[0]*3)
+        rows = [row.copy(), row.copy()]
+        motivation.feedback(rows, model, 1)
+        for r in rows:
+            self.assertEqual(r["bonuses"], [(200, .01)])
+        self.assertEqual([motivation.fade(i) for i in range(6, 12)], [1, .75, .5, .25, 0, 0])
+        with patch.object(model, "fit_targets") as fit:
+            motivation.feedback(rows, model, 10)
+            fit.assert_not_called()
+        self.assertEqual(rows[0]["bonuses"], [])
+
+    def test_resume_preserves_gate_moments_recognizer_and_fade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.npz"
+            _, params, moments, critic, replay = together.resume(path, together.initial())
+            together.persist(path, 12, params, moments, critic, replay)
+            with patch.object(together, "ROOT", Path(tmp)):
+                target = Path(tmp) / "continued.npz"
+                state, origin, model = motivation.restore(target)
+                self.assertEqual(origin, 12)
+                self.assertEqual(state[1][-1].shape, (65,))
+                state[2][0][-1][0] = .5
+                model.params[-1][0] = .25
+                motivation.persist(target, (22, *state[1:]), origin, model)
+            saved, start, other = motivation.restore(target)
+            self.assertEqual(motivation.fade(saved[0] - start), 0)
+            self.assertEqual(other.params[-1][0], .25)
+            self.assertEqual(other.rng.random(), model.rng.random())
+            self.assertEqual(saved[2][0][-1][0], .5)
+
+    def test_no_bootstrap_without_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(FileNotFoundError):
+                together.resume(Path(tmp) / "missing.npz")
 
 
 class TogetherTests(unittest.TestCase):

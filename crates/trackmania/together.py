@@ -100,21 +100,21 @@ def bootstrap():
     return params
 
 
-def export(name, params):
+def export(name, params, *, trust=None):
     # Synthetic fixtures check both networks independently in the Rust loader.
     rng = np.random.default_rng(442)
     check = rng.integers(0, 65, (5, 2400), dtype=np.uint8)
     logits = transformer.forward(params[12:], check[None].astype(np.float32)/64, 1/6)[0]
     thought = dict(weights=[p.ravel().tolist() for p in params[12:]],
                    check=check.ravel().tolist(), logits=logits.ravel().tolist())
-    deep.export(name, params[:12], source=dict(thought=thought, steering_gain=1.5,
+    deep.export(name, params[:12], source=dict(thought=thought, trust=trust, steering_gain=1.5,
                                               check=check[0, :1600].tolist()))
 
 
-def evaluate(pool, name):
+def evaluate(pool, name, report=REPORT):
     jobs = school.mixed_jobs(school.scenarios(7, 20, True))
     rows = deep.run(pool, name, jobs)
-    school.save(REPORT / f"{name}.json", dict(jobs=jobs, results=rows))
+    school.save(report / f"{name}.json", dict(jobs=jobs, results=rows))
     print(name, school.profile(rows), flush=True)
 
 
@@ -125,7 +125,7 @@ def save_arrays(path, **arrays):
     tmp.replace(path)
 
 
-def persist(path, step, params, moments, critic, memory):
+def persist(path, step, params, moments, critic, memory, **extra):
     arrays = dict(step=step, rng=json.dumps(critic.rng.bit_generator.state),
                   memory_count=len(memory))
     for key, group in (("actor", params), ("first", moments[0]), ("second", moments[1]),
@@ -135,19 +135,20 @@ def persist(path, step, params, moments, critic, memory):
     for i, (masks, logits) in enumerate(memory):
         arrays[f"masks_{i}"] = masks
         arrays[f"logits_{i}"] = logits
-    save_arrays(path, **arrays)
+    save_arrays(path, **arrays, **extra)
 
 
-def resume(path, seed):
+def resume(path, seed=None):
     critic = value.Value(400, 812)
     memory = deque(maxlen=12)
-    if not path.exists():
+    if seed is not None and not path.exists():
         return 0, [p.copy() for p in seed], zeros(seed), critic, memory
     with np.load(path) as state:
         step = int(state["step"])
         critic.rng.bit_generator.state = json.loads(str(state["rng"]))
         critic.params = [state[f"critic_{i}"] for i in range(len(critic.params))]
-        params, first, second = [[state[f"{key}_{i}"] for i in range(len(seed))]
+        count = sum(k.startswith("actor_") for k in state.files)
+        params, first, second = [[state[f"{key}_{i}"] for i in range(count)]
                                  for key in ("actor", "first", "second")]
         for i in range(int(state["memory_count"])):
             memory.append((state[f"masks_{i}"], state[f"logits_{i}"]))

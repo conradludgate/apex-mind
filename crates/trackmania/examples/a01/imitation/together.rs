@@ -13,7 +13,13 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub fn update(&mut self, net: &Transformer, ms: usize, frame: &[u8; 800]) -> [f32; 256] {
+    pub fn update(
+        &mut self,
+        net: &Transformer,
+        ms: usize,
+        frame: &[u8; 800],
+        trust: Option<&[f32]>,
+    ) -> [f32; 256] {
         if ms.is_multiple_of(100) {
             let previous = self.history.back().unwrap_or(frame);
             let oldest = self.history.front().unwrap_or(frame);
@@ -35,7 +41,11 @@ impl Channel {
             }
             self.history.push_back(*frame);
         }
-        self.receive(ms, frame)
+        let mut signal = self.receive(ms, frame);
+        if let Some(weights) = trust {
+            gate(&mut signal, weights);
+        }
+        signal
     }
 
     fn receive(&mut self, ms: usize, frame: &[u8; 800]) -> [f32; 256] {
@@ -56,9 +66,34 @@ impl Channel {
     }
 }
 
+fn gate(signal: &mut [f32; 256], weights: &[f32]) {
+    let logit = weights[64]
+        + signal[..64]
+            .iter()
+            .zip(weights)
+            .map(|(x, w)| x * w)
+            .sum::<f32>();
+    let trust = 1. / (1. + (-logit).exp());
+    for x in &mut signal[..64] {
+        *x *= trust;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trust_uses_current_forecast_error() {
+        let mut signal = [0.; 256];
+        signal[0] = 1.;
+        signal[32] = -0.5;
+        let mut weights = [0.; 65];
+        weights[32] = 2.;
+        gate(&mut signal, &weights);
+        assert!((signal[0] - 0.26894143).abs() < 1e-6);
+        assert_eq!(signal[32], -signal[0] / 2.);
+    }
+
     #[test]
     fn no_early_delivery_and_error_tracks_live_frame() {
         let mut channel = Channel::default();

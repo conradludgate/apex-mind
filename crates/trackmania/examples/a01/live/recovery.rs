@@ -178,6 +178,14 @@ impl Challenge {
     }
 }
 
+// A01 only. Nested circles around the first official gate, scored once each.
+fn approach_gates(times: &mut Vec<usize>, ms: usize, pose: &[f32; 8]) {
+    let distance = (pose[0] - 976.).hypot(pose[2] - 304.);
+    while times.len() < 16 && distance <= 800. - 50. * times.len() as f32 {
+        times.push(ms);
+    }
+}
+
 // Batch a map's episodes under one renderer. Each driver and physics run
 // starts from scratch. Only the environment knows the intervention schedule.
 pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
@@ -233,6 +241,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         let mut masks = Vec::new();
         let mut views = Vec::new();
         let mut commands = Vec::new();
+        let mut gates = Vec::new();
         let splits = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -242,7 +251,12 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                     states,
                     &render,
                     None,
-                    |_, _, _| Ok(()),
+                    |ms, pose, _| {
+                        if mode == "deep-curious" && training {
+                            approach_gates(&mut gates, ms, pose);
+                        }
+                        Ok(())
+                    },
                     |ms, pixels| {
                         if training {
                             masks.extend(super::image(pixels));
@@ -278,6 +292,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         let mut result =
             serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":counts});
         if training {
+            if mode == "deep-curious" {
+                result["gates"] = serde_json::json!(gates);
+            }
             result["masks"] = serde_json::json!(masks);
         }
         if job.record_views {
@@ -320,6 +337,18 @@ mod tests {
         assert_eq!(view[0], 64);
         assert_eq!(view[199], 8);
         assert!(view[1..199].iter().all(|v| *v == 0));
+    }
+
+    #[test]
+    fn backing_up_cannot_repeat_gates() {
+        let mut times = vec![];
+        for (ms, distance) in [(100, 790.), (200, 820.), (300, 790.), (400, 749.)] {
+            let mut pose = [0.; 8];
+            pose[0] = 976. - distance;
+            pose[2] = 304.;
+            approach_gates(&mut times, ms, &pose);
+        }
+        assert_eq!(times, [100, 400]);
     }
 
     fn case() -> Challenge {

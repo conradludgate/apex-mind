@@ -31,6 +31,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 
 #[derive(serde::Deserialize)]
 struct Model {
+    trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
     depth: Option<[Vec<f32>; 2]>,
     gru: Option<gru::Gru>,
@@ -95,6 +96,10 @@ pub fn deep_mode(name: &str) -> bool {
         "deep-seed"
             | "deep-together"
             | "deep-muted"
+            | "deep-full"
+            | "deep-half"
+            | "deep-quiet"
+            | "deep-curious"
             | "deep-base"
             | "deep-random"
             | "deep-bandit"
@@ -525,6 +530,7 @@ impl Cnn {
             None
         };
         let file = match name {
+            "deep-full" | "deep-half" | "deep-quiet" => "deep-curious",
             "deep-muted" => "deep-together",
             "adaptive" => "influence",
             "plan-only" => "predictive",
@@ -534,13 +540,25 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if matches!(file, "deep-seed" | "deep-together") != model.thought.is_some() {
+        if (file == "deep-curious") != model.trust.is_some()
+            || model.trust.as_ref().is_some_and(|t| t.len() != 65)
+        {
+            return Err("unexpected trust weights".into());
+        }
+        if name == "deep-full" {
+            model.trust = None;
+        } else if name == "deep-half" {
+            model.trust = Some(vec![0.; 65]);
+        }
+        if matches!(file, "deep-seed" | "deep-together" | "deep-curious") != model.thought.is_some()
+        {
             return Err("unexpected continuous planner".into());
         }
         if let Some(net) = &model.thought {
             net.validate_timing(true, 1. / 6.)?;
         }
-        let channels = (model.thought.is_some() && name != "deep-muted").then(Box::default);
+        let channels = (model.thought.is_some() && !matches!(name, "deep-quiet" | "deep-muted"))
+            .then(Box::default);
         if (name == "system-two") != model.planner.is_some()
             || matches!(file, "transformer" | "influence") != model.transformer.is_some()
         {
@@ -733,7 +751,7 @@ impl Cnn {
             )
         } else if self.model.depth.is_some() {
             if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
-                signal = channels[0].update(net, ms, &now);
+                signal = channels[0].update(net, ms, &now, self.model.trust.as_deref());
             }
             self.model.run(
                 &now,
@@ -762,7 +780,7 @@ impl Cnn {
             let flipped = flip(&now);
             let strategy =
                 if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
-                    channels[1].update(net, ms, &flipped)
+                    channels[1].update(net, ms, &flipped, self.model.trust.as_deref())
                 } else if let Some(forecast) = &mut self.forecast {
                     forecast.signal(ms, &flipped, true)
                 } else {

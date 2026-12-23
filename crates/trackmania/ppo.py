@@ -37,7 +37,8 @@ def clipped_gradient(mean, old, noise, advantage):
     return scale[:, None] * residual
 
 
-def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequence, paired=True):
+def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequence, paired=True,
+           optimize=None):
     if not rows or (paired and any(row["start"] != rows[0]["start"] for row in rows)):
         raise ValueError("unpaired practice")
     episodes = []
@@ -47,6 +48,7 @@ def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequ
         if not 0 < len(masks) <= len(job["exploration"]):
             raise ValueError("unexpected rollout length")
         ep = episode(masks, row["splits"])
+        ep.events.extend(row.get("bonuses", ()))
         episodes.append(ep)
         # Freeze the critic baseline before learning from these returns.
         advantage = ep.returns(HORIZON) - critic.predict(ep.observations)
@@ -74,7 +76,10 @@ def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequ
 
             for g, grad in zip(total, actor(params, masks, retention), strict=True):
                 g += grad
-        train.adam(params, *moments, total, 2 * step - 1 + epoch, .00002)
+        if optimize is None:
+            train.adam(params, *moments, total, 2 * step - 1 + epoch, .00002)
+        else:
+            optimize(params, moments, total, epoch)
     for row, (masks, old, _, _) in zip(rows, batch, strict=True):
         if row["splits"][2]:
             memory.append((masks, old))
