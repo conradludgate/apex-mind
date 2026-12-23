@@ -1107,3 +1107,21 @@ include the starting driver and a copy of the trained driver with
 averaged channel weights. Keep the original world state to repeat the
 starting evaluation. The report includes earlier controls when their
 practice schedules and evaluation panels match.
+
+## Withdrawing virtual checkpoint rewards
+
+Start with a saved spatial learner and the A01 and A02 fixtures. Run
+the [withdrawal experiment](docs/design.md#withdrawing-virtual-checkpoint-rewards)
+and inspect the saved comparison with these commands.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/growth.py --run
+python3 crates/trackmania/growth.py
+```
+
+Each run replaces the experiment outputs under `local/a01/growth/` and
+the two growth driver exports. It leaves the spatial learner intact.
+Both continuations use the same guided policy and practice schedule.
+Only A01 supplies practice drives. A02 measures transfer to a previously
+practised map.

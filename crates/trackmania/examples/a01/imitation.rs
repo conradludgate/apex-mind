@@ -109,6 +109,8 @@ pub fn world_mode(name: &str) -> bool {
             name,
             "deep-world"
                 | "deep-spatial"
+                | "deep-growth"
+                | "deep-growth-control"
                 | "deep-spatial-start"
                 | "deep-spatial-mean"
                 | "deep-shared"
@@ -586,7 +588,11 @@ impl Cnn {
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
         if matches!(
             file,
-            "deep-spatial" | "deep-spatial-start" | "deep-spatial-mean"
+            "deep-growth"
+                | "deep-growth-control"
+                | "deep-spatial"
+                | "deep-spatial-start"
+                | "deep-spatial-mean"
         ) != model.spatial.is_some()
         {
             return Err("unexpected spatial encoder".into());

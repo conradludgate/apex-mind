@@ -3419,3 +3419,104 @@ System One's input weight norm and 0.423% of System Two's. Averaging
 the channel weights again produced 8/56 A03 finishes, including two
 clean finishes. The learned preferences changed which attempts
 succeeded without improving total finishes on these starts.
+
+### Withdrawing virtual checkpoint rewards
+
+Can the agent keep improving once a teacher stops pointing out small
+successes? Separate encouragement from official outcomes. The environment
+can initially mark milestones, the learner can infer progress from past
+observations, and a separate signal can reward becoming better at predicting
+what happens next. Official checkpoints and finishes remain available
+throughout to ground those signals in the game's objective.
+
+During ordinary teaching, reduce encouragement separately for each
+milestone as competence and prediction accuracy improve. Restore it if
+either deteriorates. A stricter withdrawal test ends all milestone
+feedback on a fixed schedule, including labels for the reward model.
+This lets us test whether the agent can learn independently even when
+the teacher leaves early.
+
+#### A01 pilot
+
+Start from the round 116 spatial learner, including the optimizer,
+critic, replay and System Two memory. Keep both systems, the shared RGB
+encoder, trust and world model learning. Use no new demonstrations.
+Each round has two randomized starts, each driven clean and with a
+steering disturbance. Limit practice to 18 seconds to focus on the
+opening. Keep the usual 100 ms motor and 600 ms planning delays.
+
+* **Teaching.** For five rounds use the 16 nested A01 approach gates
+  around the first official checkpoint. Each gate pays at most 0.01
+  once per attempt. Use the preceding four drives to measure the fraction
+  reaching each gate. Interpolate its reward linearly from full at 20%
+  or below to zero at 95% or above. Keep full rewards until a complete
+  batch has mean absolute prediction error at most half a gate. The
+  accuracy check covers all sampled frames and can miss errors at rare
+  milestones.
+* **Learned progress.** Sample RGB every 200 ms, pool into 4 × 8 cells
+  per colour and maintain two recurrent moving averages with decay
+  factors 0.7 and 0.97. Fit a ridge regression readout to cumulative
+  gate count across guided batches. The recurrent updates are fixed.
+  Score each batch before fitting it. Pay 0.01 per unit increase in the
+  running peak estimate, clipped to the range of gate counts. This
+  estimate can be fooled by elapsed time or an unfamiliar view.
+* **Learning progress.** Fit a second readout on each batch to predict
+  the pooled view 600 ms ahead. Compare the last two predictors on the
+  same incoming transitions. Reward positive relative reductions in
+  squared error, averaging over the drive and scaling by 0.02. The
+  initial predictor outputs zeros. Its first replacement can earn a
+  large bonus simply by predicting average colour. Later improvements
+  can also reflect changes in the practice distribution.
+* **Withdrawal.** Freeze the progress readout and stop supplying gate
+  bonuses and labels for eight rounds. Continue paying for predicted
+  progress and improved forecasting. The scorer still records gate
+  times for analysis. Neither policy receives gate times or coordinates.
+* **Control.** Repeat those eight rounds from the same saved guided
+  state with only official rewards. Match starts, disturbances and
+  exploration noise. Both continuations retain earlier experience,
+  prediction losses and the success replay penalty. The comparison
+  tests the combined effect of the two internal bonuses.
+
+Evaluate the original, guided and two final drivers without updates
+or exploration noise. Each map has four held-out starts with clean,
+left and right steering conditions, up to 36 seconds each. Compare
+official checkpoint crossings and finishes, plus approach gates on
+A01. The three conditions per start are correlated. A02 measures
+transfer of changes in driving after A01 practice. The starting driver
+has seen A02, and this test does not train a reward model there.
+
+#### Withdrawal results
+
+All 20 guided drives reached exactly one virtual gate. The first eight
+earned its bonus. The next 12 received no virtual payments because the
+success and accuracy criteria had already been met. They still supplied
+labels. After round 121 both continuations ran 32 more A01 drives each.
+The saved progress weights, regression statistics and teaching history
+were identical before and after withdrawal. No practice drive earned
+an official reward.
+
+| Held-out driver | A01 reached gate 2 | A01 best gate | A01 official CP1 | A02 official CP1 |
+| --- | ---: | ---: | ---: | ---: |
+| Initial, round 116 | 1/12 | 4 | 0/12 | 1/12 |
+| Guided, round 121 | 0/12 | 1 | 0/12 | 1/12 |
+| Internal bonuses, round 129 | 1/12 | 8 | 0/12 | 0/12 |
+| Official only, round 129 | 2/12 | 8 | 0/12 | 1/12 |
+
+No test drive finished. Every drive that got beyond gate one on A01
+or crossed CP1 on A02 had a steering intervention. In each case the
+corresponding clean attempt missed that milestone. The intervention
+may have helped the driver.
+
+During practice after withdrawal, both groups passed the first gate
+and reached the second on just 2/32 attempts each. The internal model
+paid the equivalent of 1.75 and 1.18 gates for reaching five and three
+respectively, compared with a mean 1.06 for reaching one. It had never
+seen a teaching target above one. Its low average error on the opening
+gave little assurance about its ability to recognise further progress.
+
+This pilot provides no clear evidence of sustained improvement or
+positive A02 transfer. With four starts, losing one disturbed crossing
+also gives little evidence of harm. A stronger withdrawal test would
+keep collecting judgements on unfamiliar states until the model can
+distinguish successive milestones on held-out attempts. Compare it
+with a clock-only predictor and repeat across independent seeds.

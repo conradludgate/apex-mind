@@ -229,6 +229,8 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
             .then(|| Cnn::load(dir, "deep-base", None, Influence::Embedding(100)))
             .transpose()?;
         let training = job.exploration.is_some();
+        let measure_approach = (mode == "deep-curious" && training)
+            || (matches!(mode.as_str(), "deep-growth" | "deep-growth-control") && map == "a01");
         let mut driver = if let Some(weights) = job.guide {
             Controller::School(Guide::load(&dir.join("school/guide.bin"), weights)?)
         } else {
@@ -257,7 +259,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                     &render,
                     None,
                     |ms, pose, _| {
-                        if mode == "deep-curious" && training {
+                        if measure_approach {
                             approach_gates(&mut gates, ms, pose);
                         }
                         Ok(())
@@ -267,7 +269,15 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                             crate::imitation::vision::sample(pixels, &mut samples);
                         }
                         let record = job.record_views && ms.is_multiple_of(100);
-                        if training && matches!(mode.as_str(), "deep-shared" | "deep-spatial") {
+                        if training
+                            && matches!(
+                                mode.as_str(),
+                                "deep-shared"
+                                    | "deep-spatial"
+                                    | "deep-growth"
+                                    | "deep-growth-control"
+                            )
+                        {
                             const HEX: &[u8] = b"0123456789abcdef";
                             for x in crate::imitation::shared::rgb(pixels) {
                                 rgb.push(HEX[(x >> 4) as usize] as char);
@@ -313,10 +323,10 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let mut result =
             serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":counts});
+        if measure_approach {
+            result["gates"] = serde_json::json!(gates);
+        }
         if training {
-            if mode == "deep-curious" {
-                result["gates"] = serde_json::json!(gates);
-            }
             if !rgb.is_empty() {
                 result["rgb"] = rgb.into();
             }

@@ -16,6 +16,7 @@ import vision
 import adapt
 import shared
 import spatial
+import growth
 import ppo
 import school
 import scheduler
@@ -1118,6 +1119,45 @@ class SpatialTests(unittest.TestCase):
             low = motivation.sequence(params, (x-direction)*64)
             actual = ((high-low)*error).sum()/(2*eps)
             self.assertAlmostEqual(g[0].flat[j]-g[1].flat[j], actual, delta=.004)
+
+    def test_growth_fade_requires_competence_and_accuracy(self):
+        model = growth.Signals()
+        model.history = [(2, .6)] * 4
+        np.testing.assert_array_equal(model.strengths(), np.ones(16))
+        model.history.extend([(1, .1), (2, .2)] * 2)
+        weights = model.strengths()
+        self.assertEqual(weights[0], 0)
+        self.assertTrue(0 < weights[1] < 1)
+        self.assertEqual(weights[2], 1)
+        model.history.extend([(0, .1)] * 4)
+        self.assertEqual(model.strengths()[0], 1)
+
+    def test_growth_withdrawal_needs_no_labels(self):
+        rgb = np.random.default_rng(102).integers(0, 256, (100, 2400), dtype=np.uint8)
+        model = growth.Signals()
+        guided = dict(policy_input=rgb, gates=[400, 1200])
+        model.score([guided], True)
+        self.assertEqual(guided["external"], .02)
+        self.assertEqual(guided["internal"], 0.)
+        frozen = model.progress.copy()
+        rows = [dict(policy_input=rgb), dict(policy_input=rgb, gates=[0]*16)]
+        model.score(rows, False)
+        self.assertEqual(rows[0]["bonuses"], rows[1]["bonuses"])
+        self.assertEqual(rows[0]["external"], 0.)
+        self.assertGreater(rows[0]["internal"], 0.)
+        self.assertTrue(0 < rows[0]["learning"] <= .02)
+        np.testing.assert_array_equal(frozen, model.progress)
+        self.assertEqual(len(model.history), 1)
+        growth.official_only(rows)
+        self.assertEqual(rows[0]["bonuses"], [])
+
+    def test_growth_features_are_causal(self):
+        rgb = np.zeros((100, 2400), dtype=np.uint8)
+        _, before = growth.sequence(rgb)
+        rgb[50:] = 255
+        _, after = growth.sequence(rgb)
+        np.testing.assert_array_equal(before[:5], after[:5])
+        self.assertTrue(np.any(before[5:] != after[5:]))
 
     def test_spatial_update_with_legacy_and_rgb_replay(self):
         rng = np.random.default_rng(29)

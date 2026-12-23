@@ -103,7 +103,7 @@ def initial(encoder=PACKED):
     return state, origin, model, step, planner
 
 
-def learn(state, origin, progress, planner, number, start, jobs, rows, encoder=PACKED):
+def learn(state, origin, progress, planner, number, start, jobs, rows, encoder=PACKED, feedback=None):
     # The base actor always has 12 motor, 10 planner and one trust tensor.
     trunk = slice(23, None)
     actor_params = slice(None, 23)
@@ -120,7 +120,10 @@ def learn(state, origin, progress, planner, number, start, jobs, rows, encoder=P
         if actual.shape != expected.shape or np.max(np.abs(actual.astype(int)-expected)) > 1:
             raise ValueError("RGB feature mismatch")
         row["policy_input"] = rgb
-    motivation.feedback(rows, progress, number-origin, supervised=False)
+    if feedback is None:
+        motivation.feedback(rows, progress, number-origin, supervised=False)
+    else:
+        feedback(rows)
     new = [planner.observe(params[12:22], row) for row in rows]
     for row in rows:
         row.pop("planner_input", None)
