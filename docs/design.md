@@ -3127,3 +3127,44 @@ disabled. Better prediction than persistence did not imply better
 choices. The intervention compares inference settings after shared
 training. It cannot tell us whether training without episodic memory
 would do better. These samples share starts and use one training seed.
+
+#### Learning a visual encoder
+
+Hold the round 36 driver fixed to test how much its behaviour depends
+on the asphalt filter. Collect five autonomous ten-second starts per
+map with the original driver and no demonstrations. Sample colours at
+5 Hz in a central strip ahead of the vehicle and two side strips at
+the same height. Fit one encoder across the first four starts per map,
+holding back the fifth. No poses, map labels, renderer materials or
+future outcomes enter the encoder.
+
+The proxy task asks whether a pixel came from the centre. It assumes
+the driver usually faces usable road. Wide roads also occupy the sides,
+and a crashed car can face a wall. An RGB classifier cannot tell two
+identically coloured surfaces apart by shape. On the held-out starts,
+mean predicted centre probabilities for centre and edge pixels were
+0.93 and 0.11 on A01, 0.67 and 0.28 on A02, 0.86 and 0.11 on A03.
+These measure the sampling task, not road segmentation accuracy.
+
+Quantize each channel to five bits. A pointwise MLP with 96 one-hot
+inputs, 32 tanh units and one sigmoid output learns by cross entropy
+on the colour counts. Compile all 32,768 predictions to a lookup table.
+Pool scores over 8 × 8 pixels into the existing 40 × 20 input for both
+systems. After seeing the soft mask results, also try thresholding each
+pixel at 58/64 before pooling. This second comparison is exploratory.
+The driving networks, progress model and stored visual memories receive
+no adaptation to the new representation.
+
+| Input | A01 CP1 | A02 CP1 | A03 finishes | Additional A03 finishes |
+| --- | ---: | ---: | ---: | ---: |
+| Asphalt filter | 6/20 | 0/20 | 13/20 | 21/36 |
+| Learned probability | 0/20 | 0/20 | 1/20 | 6/36 |
+| Learned binary | 0/20 | 0/20 | 0/20 | 1/36 |
+
+All three reached A03 CP1 on every drive in the first panel. On the
+additional starts, both the original and binary policies reached CP1
+35 times. This localizes much of the regression to later driving.
+Keep the asphalt filter as the default. A follow-up could introduce
+a learned spatial feature channel alongside the original observations,
+train the policy to use it through practice and rebuild memory keys
+before removing the original channel.

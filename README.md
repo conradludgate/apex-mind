@@ -1032,3 +1032,20 @@ Use `--test` to refresh `local/evaluation/world` or omit arguments
 to read the matching report. The Rust example accepts `--deep-world`
 for planning, `--deep-local` to disable episodic planning with the
 same trained weights and `--deep-prior` for the starting policy.
+
+## Learning a visual encoder
+
+After `world.py --test`, compare the [learned RGB encoders](docs/design.md#learning-a-visual-encoder)
+against the same policy with the asphalt filter.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/vision.py --run
+python3 crates/trackmania/vision.py
+```
+
+The experiment uses 15 autonomous ten-second drives. It writes sampled
+colours under `local/a01/vision` and results under `local/evaluation/vision`.
+Use `--deep-vision` for probability masks or `--deep-sharp` for binary
+pixel decisions with the A01–A03 live driver. The original policy and
+its training state stay unchanged.

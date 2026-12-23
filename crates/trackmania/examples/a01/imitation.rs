@@ -6,6 +6,7 @@ mod opening;
 pub mod school;
 mod together;
 mod transformer;
+pub mod vision;
 mod world;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
@@ -33,6 +34,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 #[derive(serde::Deserialize)]
 struct Model {
     world: Option<world::World>,
+    vision: Option<Vec<u8>>,
     trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
     depth: Option<[Vec<f32>; 2]>,
@@ -93,7 +95,10 @@ impl Influence {
 }
 
 pub fn world_mode(name: &str) -> bool {
-    matches!(name, "deep-world" | "deep-local" | "deep-prior")
+    matches!(
+        name,
+        "deep-world" | "deep-sharp" | "deep-vision" | "deep-local" | "deep-prior"
+    )
 }
 
 pub fn supports_map(name: &str, map: &str) -> bool {
@@ -554,7 +559,15 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if (file == "deep-world") != model.world.is_some() {
+        if matches!(file, "deep-vision" | "deep-sharp") != model.vision.is_some()
+            || model
+                .vision
+                .as_ref()
+                .is_some_and(|v| v.len() != 32768 || v.iter().any(|&x| x > 64))
+        {
+            return Err("invalid visual encoder".into());
+        }
+        if matches!(file, "deep-world" | "deep-sharp" | "deep-vision") != model.world.is_some() {
             return Err("unexpected world model".into());
         }
         if let Some(world) = &model.world {
@@ -733,8 +746,15 @@ impl Cnn {
         self.planning.active
     }
 
+    pub fn observe(&self, pixels: &[u8]) -> [u8; 800] {
+        match &self.model.vision {
+            Some(table) => vision::encode(table, pixels),
+            None => image(pixels),
+        }
+    }
+
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
-        let now = image(pixels);
+        let now = self.observe(pixels);
         let (slot, strength) = if matches!(
             self.influence,
             Influence::Embedding(0) | Influence::Logits(0)

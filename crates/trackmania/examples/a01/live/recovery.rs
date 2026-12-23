@@ -153,6 +153,8 @@ struct Challenge {
     delta: Option<[f32; 32]>,
     #[serde(default)]
     record_views: bool,
+    #[serde(default)]
+    sample_rgb: bool,
 }
 
 impl Challenge {
@@ -205,6 +207,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     let jobs: Vec<Challenge> = serde_json::from_str(jobs)?;
     for job in &jobs {
         if !job.valid()
+            || job.sample_rgb && mode != "deep-world"
             || school != job.guide.is_some()
             || job.shared_approach && (map != "a01" || !deep || job.exploration.is_some())
             || job
@@ -242,6 +245,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         let mut views = Vec::new();
         let mut commands = Vec::new();
         let mut gates = Vec::new();
+        let mut samples = Vec::new();
         let splits = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -258,11 +262,21 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                         Ok(())
                     },
                     |ms, pixels| {
-                        if training {
-                            masks.extend(super::image(pixels));
+                        if job.sample_rgb && ms.is_multiple_of(200) {
+                            crate::imitation::vision::sample(pixels, &mut samples);
                         }
-                        if job.record_views && ms.is_multiple_of(100) {
-                            views.push(pooled(&super::image(pixels)));
+                        let record = job.record_views && ms.is_multiple_of(100);
+                        if training || record {
+                            let view = match &driver {
+                                Controller::Reactive(cnn) => cnn.observe(pixels),
+                                _ => super::image(pixels),
+                            };
+                            if training {
+                                masks.extend(view);
+                            }
+                            if record {
+                                views.push(pooled(&view));
+                            }
                         }
                         // Prime the learner on the exact shared observations.
                         // Its first command at release still incurs the motor delay.
@@ -296,6 +310,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                 result["gates"] = serde_json::json!(gates);
             }
             result["masks"] = serde_json::json!(masks);
+        }
+        if job.sample_rgb {
+            result["samples"] = serde_json::json!(samples);
         }
         if job.record_views {
             result["views"] = serde_json::json!(views);
@@ -363,6 +380,7 @@ mod tests {
             guide: None,
             delta: None,
             record_views: false,
+            sample_rgb: false,
         }
     }
 

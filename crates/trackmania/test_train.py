@@ -12,6 +12,7 @@ import deep
 import together
 import motivation
 import world
+import vision
 import ppo
 import school
 import scheduler
@@ -1043,6 +1044,20 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class VisionTests(unittest.TestCase):
+    def test_rgb_table_has_same_channel_order_as_driver(self):
+        inputs = vision.rgb([31*1024 + 32 + 2])
+        self.assertEqual(inputs.shape, (1, 96))
+        np.testing.assert_array_equal(np.flatnonzero(inputs), [31, 33, 66])
+
+    def test_pointwise_encoder_learns_from_sample_positions(self):
+        table = vision.fit(np.array([[91, 81], [34, 81], [91, 50]], np.uint16))
+        self.assertEqual(table.shape, (32768,))
+        self.assertLessEqual(table.max(), 64)
+        self.assertGreater(table[91], 60)
+        self.assertLess(table[81], 4)
 
 
 class WorldTests(unittest.TestCase):
