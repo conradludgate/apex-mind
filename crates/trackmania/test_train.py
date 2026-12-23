@@ -12,6 +12,8 @@ import direct
 import openings
 import distill
 import joint
+import capacity
+import capacity_report
 import feedback
 import continuous
 import continuous_report
@@ -31,6 +33,58 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_capacity_variants_start_with_matching_policy(self):
+        rng = np.random.default_rng(449)
+        base = train.initialize(rng)
+        x = rng.normal(size=(7, 171, 32)).astype(np.float32)
+        signals = rng.normal(size=(7, 256)).astype(np.float32)
+        reference = train.forward(base, x, vectors=signals)[2]
+        for mode in capacity.MODES:
+            params = capacity.initialize(base, mode.startswith("wide"), mode.endswith("-gru"))
+            _, hidden, logits = train.forward(params, x, vectors=signals)
+            if mode.endswith("-gru"):
+                correction, _ = capacity.gru(params[6:], hidden[:, None])
+                logits += correction[:, 0]
+            np.testing.assert_allclose(logits, reference, atol=1e-5)
+
+    def test_gru_backpropagation_through_time(self):
+        rng = np.random.default_rng(21)
+        h = rng.normal(size=(5, 3, 32))
+        weights = [w.astype(float) for w in
+                   capacity.initialize(train.initialize(rng), False, True)[6:]]
+        weights[-1][:] = rng.normal(0, .04, weights[-1].shape)
+        logits, cache = capacity.gru(weights, h)
+        # Last-frame loss must train earlier frames through recurrent state.
+        error = np.zeros_like(logits)
+        error[-1] = rng.normal(size=error[-1].shape)
+        dh, grads = capacity.gru_backward(weights, h, cache, error)
+        self.assertTrue(dh[0].any())
+        for value, grad in zip([h, *weights], [dh, *grads], strict=True):
+            delta = rng.normal(size=value.shape)
+            original = value.copy()
+            value[:] = original + 1e-6 * delta
+            plus = capacity.gru(weights, h)[0]
+            value[:] = original - 1e-6 * delta
+            minus = capacity.gru(weights, h)[0]
+            value[:] = original
+            numeric = ((plus - minus) * error).sum() / 2e-6
+            self.assertAlmostEqual(numeric, (delta * grad).sum(), places=6)
+
+    def test_memory_comparison_excludes_repeat_spawn_and_checks_disturbances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            csv = "map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms\n"
+            csv += "".join(f"a03,elevated,{i},0,{i},0,,0\n" for i in range(13))
+            for mode in ("clean", "left", "right"):
+                path = folder / f"extra-wide-gru-{mode}-a03.csv"
+                path.write_text(csv)
+            clean, forced = capacity_report.read("wide-gru", extra=True, output=folder)
+            self.assertEqual((len(clean), len(forced)), (12, 24))
+            self.assertTrue(all(k[1] for k in clean))
+            path.write_text(csv.replace("elevated,2,0,", "elevated,2,0.5,"))
+            with self.assertRaisesRegex(ValueError, "disturbed starts"):
+                capacity_report.read("wide-gru", extra=True, output=folder)
+
     def test_joint_credit_masks_forced_keys_and_inflight_actions(self):
         best = {}
         awards = joint.praise("a03", (6000, 0, 0), "right", best)

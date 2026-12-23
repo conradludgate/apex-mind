@@ -1830,3 +1830,67 @@ standard spawn once per track), the fastest A03 finish improved from
 34.61 to 30.79 seconds. Fewer starts succeeded overall. These small
 samples suggest a recovery benefit on A03, with no reliable improvement
 in general driving. Keep the apprentice checkpoint for comparison.
+
+### System One capacity and memory
+
+Does better recovery need a wider image encoder, persistent state, or
+both? Test these as separate factors with the same planner. Start from
+joint practice step 24 and keep the transformer, visual forecast head
+and opening strategies fixed. The small CNN has eight convolutional
+filters and 32 hidden units. The wide CNN has 16 filters and 64 hidden
+units. Copy the small network into the wide one and initialise the
+new connections into existing units and the output to zero. All four
+variants begin with equivalent key logits, including the new recurrent
+paths whose output projection starts at zero.
+
+The optional 128-unit GRU reads the CNN hidden features, which include
+the current visual evidence and delayed System Two message. It adds
+a correction to the four key logits. No variant gets an extra action
+history or simulator state. Each view of the mirrored ensemble has its
+own memory, initialised to zero at spawn. The 50 Hz update rate, 100 ms
+motor delay and 600 ms planner latency are unchanged.
+
+Use 25 training recordings (ten imported successes, seven paired finishes
+and eight rewarded sections), including mirrored views. Each model gets
+the same 128 Adam updates at 0.00005. Each update uses eight sequences
+of 32 frames sampled around credited intentions. Backpropagate through
+the 640 ms sequence with the same credit mask in all four conditions.
+Zero-weight frames can supply visual context. The live GRU carries state
+throughout the attempt. This short training horizon and single training
+seed limit conclusions about longer-term memory.
+
+Test standard spawn and four random starts (370943) on all 13 maps.
+A13–A15 remain outside training. Repeat the A03 and A04 starts with a
+240 ms forced left or right input at four seconds. A forced finish can
+mean either recovery or a helpful push. Check the corresponding clean
+runs and repeat A03 with 12 new random starts (642981), excluding the
+duplicate standard spawn. This second sample was chosen after seeing
+the initial A03 results.
+
+| System One | Parameters | Campaign finishes | Checkpoint crossings | Forced finishes | Unseen finishes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small | 52,396 | 5/65 | 18 | 7/20 | 0/15 |
+| Wide | 192,340 | 4/65 | 17 | 8/20 | 0/15 |
+| Small + GRU | 114,732 | 4/65 | 20 | 9/20 | 0/15 |
+| Wide + GRU | 266,964 | 3/65 | 17 | 11/20 | 0/15 |
+
+All clean finishes were on A03 or A04. On unseen A13 the small GRU
+reached the checkpoint four times and each other student three times.
+None reached a checkpoint on A14 or A15. For context, the original
+joint pair before the matched fine-tuning finished 6/65 clean and 8/20
+forced runs. The four-way comparison measures the effect of architecture
+under the same additional training budget.
+
+| Additional A03 sample | Clean | Forced left | Forced right | Both directions combined |
+| --- | ---: | ---: | ---: | ---: |
+| Small | 5/12 | 6/12 | 7/12 | 13/24 |
+| Wide | 6/12 | 8/12 | 4/12 | 12/24 |
+| Small + GRU | 7/12 | 5/12 | 5/12 | 10/24 |
+| Wide + GRU | 4/12 | 4/12 | 8/12 | 12/24 |
+
+The wide GRU led the first forced sample but lost that advantage on
+fresh starts. Of its 11 initial forced finishes, eight were on starts
+it failed cleanly. A steering intervention can improve the line. The
+small GRU finished all three conditions on three of the 17 A03 starts,
+compared with two for small and one each for wide and wide GRU.
+These samples give no clear reason to replace the joint driver.

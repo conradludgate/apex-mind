@@ -14,15 +14,16 @@ TRACKS = [line.split()[0] for line in CAMPAIGN.read_text().splitlines()]
 PROBES = ["a03", "a04"]
 
 
-def evaluate(job):
+def evaluate(job, *, output=OUTPUT, seed=SEED, extra=False):
     mode, track, direction = job
-    command = [practice.BINARY, "--evaluate", track, "4", str(SEED), "--" + mode]
+    command = [practice.BINARY, "--evaluate", track, "12" if extra else "4", str(seed), "--" + mode]
     if direction != "clean":
         command.append("--force-" + direction)
     result = subprocess.run(command, capture_output=True)
     if result.returncode:
         raise RuntimeError(result.stderr.decode())
-    (OUTPUT / f"{mode}-{direction}-{track}.csv").write_bytes(result.stdout)
+    prefix = "extra-" if extra else ""
+    (output / f"{prefix}{mode}-{direction}-{track}.csv").write_bytes(result.stdout)
 
 
 def compare(tracks, directions):

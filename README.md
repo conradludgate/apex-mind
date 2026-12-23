@@ -748,3 +748,23 @@ both controllers together under `local/a01/joint/current` after each attempt.
 Only training maps are accepted. The report runs five matched starts per
 campaign map plus left and right steering disturbances on A03 and A04.
 Omit `--evaluate` to reread the saved CSVs in `local/evaluation/joint`.
+
+### Compare System One capacity and memory
+
+Use a joint practice snapshot with its replay buffer. The [four-way
+comparison](docs/design.md#system-one-capacity-and-memory) copies the
+same planner and openings into `local/a01/capacity/current` and fine-tunes
+four students on identical sequences. The joint trainer can resume after
+the copy and training finish.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/capacity.py
+python3 crates/trackmania/capacity_report.py --evaluate
+target/release/examples/a01 --drive --wide-gru a03
+```
+
+The driver and evaluator accept `--small`, `--wide`, `--small-gru` and
+`--wide-gru`. For example, `--evaluate a03 4 370943 --small-gru --force-left`
+tests five starts after a forced steering input. Run `capacity_report.py`
+without arguments to compare the saved CSVs under `local/evaluation/capacity`.

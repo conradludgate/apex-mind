@@ -70,10 +70,14 @@ def backward(params, x, y, ids=None, *, vectors=None):
     joined, hidden, logits = forward(params, x, ids, vectors=vectors)
     # Independent binary cross entropy for each held key.
     error = (1 / (1 + np.exp(-logits)) - y) / len(y)
-    dh = (error @ params[4].T) * (hidden > 0)
+    return cnn_gradients(params, x, joined, hidden, error, ids=ids)
+
+
+def cnn_gradients(params, x, joined, hidden, error, extra=0, ids=None):
+    dh = (error @ params[4].T + extra) * (hidden > 0)
     df = dh @ params[2].T
     # Only convolution outputs passed through ReLU. Embeddings can be negative.
-    dc = (df[:, :-256] * (joined[:, :-256] > 0)).reshape(-1, 8)
+    dc = (df[:, :-256] * (joined[:, :-256] > 0)).reshape(-1, params[1].size)
     grads = [x.reshape(-1, 32).T @ dc, dc.sum(0), joined.T @ dh, dh.sum(0),
              hidden.T @ error, error.sum(0)]
     if len(params) == 7:

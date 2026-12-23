@@ -1,5 +1,6 @@
 //! Both ghost collection and live inference use the same pixel reduction.
 mod forecast;
+mod gru;
 mod opening;
 mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
@@ -27,6 +28,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 
 #[derive(serde::Deserialize)]
 struct Model {
+    gru: Option<gru::Gru>,
     weights: [Vec<f32>; 6],
     check: Vec<u8>,
     logits: [f32; 4],
@@ -94,8 +96,34 @@ impl Model {
         strategy: &[f32; 256],
         influence: Influence,
     ) -> [f32; 4] {
+        self.run(now, previous, strategy, influence, None)
+    }
+
+    fn run(
+        &self,
+        now: &[u8],
+        previous: &[u8],
+        strategy: &[f32; 256],
+        influence: Influence,
+        state: Option<&mut [f32; 128]>,
+    ) -> [f32; 4] {
+        if self.weights[1].len() == 16 {
+            self.network::<16, 64>(now, previous, strategy, influence, state)
+        } else {
+            self.network::<8, 32>(now, previous, strategy, influence, state)
+        }
+    }
+
+    fn network<const F: usize, const H: usize>(
+        &self,
+        now: &[u8],
+        previous: &[u8],
+        strategy: &[f32; 256],
+        influence: Influence,
+        mut state: Option<&mut [f32; 128]>,
+    ) -> [f32; 4] {
         let [conv, b, dense, c, out, d] = &self.weights;
-        let mut features = Vec::with_capacity(171 * 8 + 256);
+        let mut features = Vec::with_capacity(171 * F + 256);
         for y in (0..=16).step_by(2) {
             for x in (0..=36).step_by(2) {
                 let mut patch = [0.; 32];
@@ -104,7 +132,7 @@ impl Model {
                     patch[k] = now[i] as f32 / 64.;
                     patch[k + 16] = patch[k] - previous[i] as f32 / 64.;
                 }
-                features.extend(linear::<8>(&patch, conv, b).map(|v| v.max(0.)));
+                features.extend(linear::<F>(&patch, conv, b).map(|v| v.max(0.)));
             }
         }
         // Both logit passes see exactly the same visual features and history.
@@ -112,8 +140,14 @@ impl Model {
         influence.apply(strategy, |vector| {
             features.truncate(visual);
             features.extend_from_slice(vector);
-            let hidden = linear::<32>(&features, dense, c).map(|v| v.max(0.));
-            linear(&hidden, out, d)
+            let hidden = linear::<H>(&features, dense, c).map(|v| v.max(0.));
+            let logits = linear::<4>(&hidden, out, d);
+            if let (Some(gru), Some(h)) = (&self.gru, state.as_deref_mut()) {
+                let correction = gru.step(&hidden, h);
+                std::array::from_fn(|i| logits[i] + correction[i])
+            } else {
+                logits
+            }
         })
     }
 }
@@ -317,6 +351,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    recurrent: [[f32; 128]; 2],
     opening: Option<opening::Opening>,
     forecast: Option<forecast::Forecast>,
     strategies: Vec<[f32; 256]>,
@@ -350,8 +385,16 @@ impl Cnn {
     ) -> RenderResult<Self> {
         let folder;
         let mut opening = None;
+        let capacity = match name {
+            "small" | "wide" | "small-gru" | "wide-gru" => Some(name),
+            _ => None,
+        };
         let solo = matches!(name, "opening-solo" | "distilled");
-        let (dir, name, period) = if matches!(
+        let (dir, name, period) = if capacity.is_some() {
+            folder = dir.join("capacity/current").canonicalize()?;
+            opening = Some(opening::Opening::load(&folder.join("model.json"))?);
+            (folder.as_path(), "predictive", 20)
+        } else if matches!(
             name,
             "continuous"
                 | "rewarded"
@@ -390,6 +433,7 @@ impl Cnn {
             "selective" => "transformer",
             _ => name,
         };
+        let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
         if (name == "system-two") != model.planner.is_some()
@@ -420,8 +464,26 @@ impl Cnn {
             }
             strategies(model.embeddings.as_ref())?.to_vec()
         };
+        let (filters, width) = if file.starts_with("wide") {
+            (16, 64)
+        } else {
+            (8, 32)
+        };
+        if model.gru.is_some() != capacity.is_some_and(|m| m.ends_with("-gru")) {
+            return Err("unexpected recurrent mode".into());
+        }
+        if let Some(gru) = &model.gru {
+            gru.validate(width)?;
+        }
         if model.weights.each_ref().map(Vec::len)
-            != [32 * 8, 8, (171 * 8 + 256) * 32, 32, 32 * 4, 4]
+            != [
+                32 * filters,
+                filters,
+                (171 * filters + 256) * width,
+                width,
+                width * 4,
+                4,
+            ]
             || model.check.len() != 1600
         {
             return Err("unexpected CNN shape".into());
@@ -452,6 +514,7 @@ impl Cnn {
             }
         }
         Ok(Self {
+            recurrent: [[0.; 128]; 2],
             opening,
             forecast: match name {
                 "predictive" if !solo => Some(forecast::Forecast::load(dir, 0, period)?),
@@ -521,8 +584,13 @@ impl Cnn {
         };
         let previous = self.history.front().unwrap_or(&now);
         let logits = if let Some(forecast) = &mut self.forecast {
-            self.model
-                .predict(&now, previous, &forecast.signal(ms, &now, false))
+            self.model.run(
+                &now,
+                previous,
+                &forecast.signal(ms, &now, false),
+                Influence::Embedding(100),
+                Some(&mut self.recurrent[0]),
+            )
         } else if slot == 0 {
             self.model.predict(&now, previous, &self.strategies[0])
         } else {
@@ -546,7 +614,13 @@ impl Cnn {
             } else {
                 self.strategies[Goal::SLOTS[slot].mirrored() as usize]
             };
-            let mirror = self.model.predict(&flipped, &flip(previous), &strategy);
+            let mirror = self.model.run(
+                &flipped,
+                &flip(previous),
+                &strategy,
+                Influence::Embedding(100),
+                Some(&mut self.recurrent[1]),
+            );
             std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5)
         };
         if self.history.len() == 5 {
