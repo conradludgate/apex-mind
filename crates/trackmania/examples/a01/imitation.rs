@@ -1,4 +1,5 @@
 //! Both ghost collection and live inference use the same pixel reduction.
+mod correction;
 mod forecast;
 mod gru;
 mod opening;
@@ -351,6 +352,10 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    pub training_pair: Option<Vec<f32>>,
+    collecting: bool,
+    correction: Option<correction::Network>,
+    pub counts: [usize; 2],
     recurrent: [[f32; 128]; 2],
     opening: Option<opening::Opening>,
     forecast: Option<forecast::Forecast>,
@@ -389,7 +394,12 @@ impl Cnn {
             "small" | "wide" | "small-gru" | "wide-gru" => Some(name),
             _ => None,
         };
-        let needs_gru = matches!(name, "anticipation" | "tracking") || name.ends_with("-gru");
+        let collecting = name == "coach";
+        let name = if collecting { "tracking" } else { name };
+        let learned_correction = name == "correction";
+        let needs_gru = learned_correction
+            || matches!(name, "anticipation" | "tracking")
+            || name.ends_with("-gru");
         let solo = matches!(name, "opening-solo" | "distilled");
         let (dir, name, period) = if capacity.is_some() {
             folder = dir.join("capacity/current").canonicalize()?;
@@ -407,6 +417,7 @@ impl Cnn {
                 | "joint"
                 | "anticipation"
                 | "tracking"
+                | "correction"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -416,7 +427,7 @@ impl Cnn {
             folder = dir.join(root).join("current").canonicalize()?;
             if matches!(
                 name,
-                "opening" | "apprentice" | "joint" | "anticipation" | "tracking"
+                "opening" | "apprentice" | "joint" | "anticipation" | "tracking" | "correction"
             ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
@@ -520,6 +531,14 @@ impl Cnn {
             }
         }
         Ok(Self {
+            collecting,
+            correction: if learned_correction {
+                Some(correction::Network::load(&dir.join("correction.json"))?)
+            } else {
+                None
+            },
+            counts: [0; 2],
+            training_pair: None,
             recurrent: [[0.; 128]; 2],
             opening,
             forecast: match name {
@@ -589,11 +608,13 @@ impl Cnn {
             self.influence
         };
         let previous = self.history.front().unwrap_or(&now);
+        let mut signal = [0.; 256];
         let logits = if let Some(forecast) = &mut self.forecast {
+            signal = forecast.signal(ms, &now, false);
             self.model.run(
                 &now,
                 previous,
-                &forecast.signal(ms, &now, false),
+                &signal,
                 Influence::Embedding(100),
                 Some(&mut self.recurrent[0]),
             )
@@ -629,16 +650,55 @@ impl Cnn {
             );
             std::array::from_fn(|i| (logits[i] + mirror[[0, 1, 3, 2][i]]) * 0.5)
         };
+        let motion_start = *previous;
         if self.history.len() == 5 {
             self.history.pop_front();
         }
         self.history.push_back(now);
+        if let (Some(net), Some(opening)) = (&self.correction, &mut self.opening) {
+            opening.observe(ms, &now);
+            let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
+            let reactive = ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
+            let (base, reference) = match opening.nominal(ms) {
+                Some((target, strength, view)) => (
+                    reactive + strength * (target - reactive),
+                    view.map(|m| (target, strength, m)),
+                ),
+                None => (reactive, None),
+            };
+            let mut steering = base;
+            if ms >= 600 && (reference.is_some() || !opening.recognised()) {
+                self.counts[usize::from(reference.is_none())] += 1;
+                steering += net.predict(correction::features(
+                    &now,
+                    &motion_start,
+                    &signal,
+                    reactive,
+                    reference,
+                ));
+            }
+            return taps([gas, brake, 0., steering], 1., &mut self.residual);
+        }
         if let Some((target, strength)) =
             self.opening.as_mut().and_then(|plan| plan.update(ms, &now))
         {
             let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
             let reactive = ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
             let steering = reactive + strength * (target - reactive);
+            if self.collecting
+                && let Some((base, strength, Some(view))) =
+                    self.opening.as_ref().and_then(|o| o.nominal(ms))
+            {
+                let mut pair = correction::features(
+                    &now,
+                    &motion_start,
+                    &signal,
+                    reactive,
+                    Some((base, strength, view)),
+                );
+                pair.push(steering);
+                self.training_pair = Some(pair);
+            }
             return taps([gas, brake, 0., steering], 1., &mut self.residual);
         }
         keyboard(

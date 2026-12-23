@@ -15,6 +15,7 @@ import joint
 import capacity
 import capacity_report
 import tracking
+import correction
 import feedback
 import continuous
 import continuous_report
@@ -34,6 +35,41 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_correction_target_and_reference_dropout(self):
+        rows = np.zeros((2, 654), np.float32)
+        rows[:, 650:] = [[.5, -.5, .25, -.25], [.2, .75, 1., .5]]
+        np.testing.assert_allclose(correction.targets(rows), [-.5, -.25])
+        x = np.ones((2, 653), np.float32)
+        correction.hide_reference(x)
+        self.assertFalse(x[:, 400:600].any())
+        self.assertFalse(x[:, 651:].any())
+        self.assertTrue(x[:, :400].all())
+        self.assertTrue(x[:, 600:651].all())
+
+    def test_correction_mirror_and_gradient(self):
+        rng = np.random.default_rng(26)
+        x = rng.normal(size=(5, 653))
+        y = rng.normal(size=5)
+        params = [rng.normal(0, .1, size) for size in
+                  [(653, 8), (8,), (8, 4), (4,), (4, 1)]]
+        mirror = correction.mirror(x)
+        np.testing.assert_array_equal(x, correction.mirror(mirror))
+        np.testing.assert_allclose(correction.predict(params, x), -correction.predict(params, mirror))
+        grads = correction.backward(params, x, y)
+
+        def loss():
+            return np.square(correction.forward(params, x)[2] - y).mean() / 2
+
+        for value, grad in zip(params, grads, strict=True):
+            original = value.copy()
+            direction = rng.normal(size=value.shape)
+            value[:] = original + 1e-7 * direction
+            plus = loss()
+            value[:] = original - 1e-7 * direction
+            minus = loss()
+            value[:] = original
+            self.assertAlmostEqual((plus - minus) / 2e-7, (grad * direction).sum(), places=6)
+
     def test_visual_prediction_uses_only_commands_arriving_before_target(self):
         images = np.zeros((16, 1, 2, 20, 40), np.float32)
         images[-1, :, 0] = 1

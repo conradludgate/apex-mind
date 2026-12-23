@@ -1,0 +1,101 @@
+//! A learned steering residual. Only rendered views and published plans
+//! are inputs. The coach's corrected steering is an offline label.
+use super::{Path, RenderResult, fs, linear};
+
+pub(super) fn features(
+    now: &[u8; 800],
+    previous: &[u8; 800],
+    signal: &[f32; 256],
+    reactive: f32,
+    reference: Option<(f32, f32, &[u8])>,
+) -> Vec<f32> {
+    let mut x = vec![0.; 653];
+    for i in 0..800 {
+        let j = i / 80 * 20 + i % 40 / 2;
+        x[j] += now[i] as f32 / 256.;
+        x[j + 200] += (now[i] as f32 - previous[i] as f32) / 256.;
+        if let Some((_, _, view)) = reference {
+            x[j + 400] += (now[i] as f32 - view[i] as f32) / 256.;
+        }
+    }
+    x[600..650].copy_from_slice(&signal[4..54]);
+    x[650] = reactive;
+    if let Some((target, strength, _)) = reference {
+        x[651] = target;
+        x[652] = strength;
+    }
+    x
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct Network {
+    weights: [Vec<f32>; 5],
+    check: Vec<Vec<f32>>,
+    expected: Vec<f32>,
+}
+
+impl Network {
+    pub fn load(path: &Path) -> RenderResult<Self> {
+        let net: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if net.weights.each_ref().map(Vec::len) != [653 * 64, 64, 64 * 32, 32, 32]
+            || net.check.len() != 8
+            || net.expected.len() != 8
+        {
+            return Err("unexpected correction network shape".into());
+        }
+        for (x, y) in net.check.iter().zip(&net.expected) {
+            if x.len() != 653 {
+                return Err("unexpected correction input length".into());
+            }
+            let actual = net.predict(x.clone());
+            if !actual.is_finite() || (actual - y).abs() > 0.0001 {
+                return Err("correction disagrees with trainer".into());
+            }
+        }
+        Ok(net)
+    }
+
+    fn forward(&self, x: &[f32]) -> f32 {
+        let [w, b, v, c, out] = &self.weights;
+        let h = linear::<64>(x, w, b).map(|n| n.max(0.));
+        let g = linear::<32>(&h, v, c).map(|n| n.max(0.));
+        linear::<1>(&g, out, &[0.])[0]
+    }
+
+    pub fn predict(&self, mut x: Vec<f32>) -> f32 {
+        let actual = self.forward(&x);
+        for row in x[..600].as_chunks_mut::<20>().0 {
+            row.reverse();
+        }
+        for row in x[600..650].as_chunks_mut::<10>().0 {
+            row.reverse();
+        }
+        x[650] *= -1.;
+        x[651] *= -1.;
+        (actual - self.forward(&x)) * 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reference_dropout_preserves_motion_and_forecast_error() {
+        let mut signal = [0.; 256];
+        signal[4] = 0.25;
+        let mut now = [0; 800];
+        now[0] = 64;
+        let with = features(&now, &[0; 800], &signal, 0.5, Some((-1., 0.75, &[32; 800])));
+        assert_eq!(with[0], 0.25);
+        assert_eq!(with[200], 0.25);
+        assert_eq!(with[400], -0.25);
+        assert_eq!(with[600], 0.25);
+        assert_eq!(with[650..], [0.5, -1., 0.75]);
+        let without = features(&now, &[0; 800], &signal, 0.5, None);
+        assert_eq!(with[..400], without[..400]);
+        assert_eq!(with[600..651], without[600..651]);
+        assert_eq!(without[400..600], [0.; 200]);
+        assert_eq!(without[651..], [0.; 2]);
+    }
+}

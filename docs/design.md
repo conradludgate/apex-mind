@@ -1971,3 +1971,69 @@ The same anticipation GRU without the new strategies finished four
 of 12 clean A04 attempts and none on A05 or A10. The improvement
 is concentrated on familiar starts with a matching visual reference.
 There is no measured gain on unseen maps.
+
+### Learned steering corrections
+
+Can a small network replace both phase alignment and horizontal feedback?
+Keep the anticipation GRU, System Two forecast, opening recognition and
+nominal steering plans fixed. At 50 Hz, after the 600 ms planning delay,
+add a learned correction to the blended steering before keyboard conversion.
+The 100 ms motor delay still applies. The network has no simulator inputs.
+
+The 653 inputs are three 20 × 10 images (road mask, change over 100 ms
+and difference from the planned view at nominal time), 50 forecast errors,
+reactive steering, planned steering and plan influence. A shared MLP with
+64 and 32 ReLU units predicts a scalar. Take half the difference between
+predictions on the original and mirrored inputs for left/right symmetry.
+There is no persistent phase estimate. For unknown openings, zero the
+planned view difference, steering target and influence and apply the
+correction to reactive steering. Recognised plans without reference
+images retain their timed commands. The correction stops when a recognised
+plan runs out.
+
+Collect 144 teacher drives on A04, A05 and A10 with 16 random starts per
+map, each clean and with forced left and right steering. On frames with
+a reference, imitate the tracker's intended steering minus the nominal
+blend, including failed drives. Record the target before forcing keys.
+Hide the reference inputs on a quarter of training examples, retaining
+the same label. This teaches imitation of an existing controller. It
+provides no direct supervision about how to recover on a new course.
+
+Hold out three entire start seeds across maps and disturbances. With
+55,772 training and 12,877 validation frames, epoch 9 of 40 minimised
+the weighted validation loss. Mean squared steering error was 0.064
+with the reference and 0.203 with it hidden. Always predicting zero
+correction scored 0.231. These errors measure agreement on teacher
+trajectories, where the teacher controls which views the learner sees.
+
+Use the same random starts as visual tracking (seed 943752, 12 per map,
+standard spawn excluded). Reuse its saved clean and familiar disturbance
+controls. Run both drivers on unseen disturbances. Force left and right
+for 240 ms at four seconds and allow 60 seconds per attempt.
+
+| Matched outcomes | Hand tracker | Learned correction |
+| --- | ---: | ---: |
+| Campaign clean finishes | 18/156 | 12/156 |
+| Familiar disturbed finishes including A03 | 27/96 | 19/96 |
+| A04, A05, A10 clean finishes | 12/36 | 6/36 |
+| A04, A05, A10 disturbed finishes | 14/72 | 6/72 |
+| Disturbed finishes on shared clean successes on these maps | 5/10 | 5/10 |
+| A03 control disturbed finishes | 13/24 | 13/24 |
+| A13–A15 clean checkpoints | 6 | 7 |
+| A13–A15 disturbed checkpoints | 13 | 14 |
+| A13–A15 finishes, clean and disturbed | 0/108 | 0/108 |
+
+On A04 the learned driver finished six disturbed runs against ten for
+the tracker. A10 fell from four to zero and A05 stayed at zero. Across
+the three maps the learner gained one disturbed finish and lost nine.
+Both drivers recovered on exactly the same five disturbances among the
+five starts both completed cleanly. The small shared subset gives little
+evidence about recovery in isolation. A03 has a timed plan and recorded
+no correction frames.
+
+Each unseen map recorded 106,920 frames using the forecast without
+a recalled view. A13 accounts for all extra checkpoints, with one lost
+on disturbed A14. No unseen start finished cleanly, so we cannot measure
+retention there. Keep the hand tracker for driving. A useful next test
+is to ask the teacher for labels on states reached by the learner, then
+compare a recurrent correction with this memoryless one on fresh starts.

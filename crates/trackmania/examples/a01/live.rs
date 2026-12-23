@@ -92,6 +92,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "wide"
                 | "anticipation"
                 | "tracking"
+                | "correction"
                 | "small-gru"
                 | "wide-gru"
                 | "rewarded"
@@ -160,7 +161,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -310,12 +311,14 @@ mod practice;
 pub use practice::practice;
 
 // Private training protocol. Three little-endian splits followed by
-// intention-time key/mask pairs, including the planner warm-up.
+// intention-time key/mask pairs, including the planner warm-up. Coach
+// mode instead writes 653 input floats and one pre-intervention steering
+// target per available reference frame, all little-endian f32.
 pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     use super::imitation::{Cnn, Mentor};
     let [map, seed, mode, options @ ..] = args else {
         return Err(
-            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only|opening|apprentice|joint] [--force-left|--force-right]".into(),
+            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only|opening|apprentice|joint|coach] [--force-left|--force-right]".into(),
         );
     };
     if !matches!(campaign(map), Some((_, true))) {
@@ -326,14 +329,15 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
         [] => "continuous",
         [name] if matches!(name.as_str(), "rewarded" | "finish-only") => name,
         [name]
-            if mode == "paired" && matches!(name.as_str(), "opening" | "apprentice" | "joint") =>
+            if mode == "paired"
+                && matches!(name.as_str(), "opening" | "apprentice" | "joint" | "coach") =>
         {
             name
         }
         _ => return Err("invalid practice variant".into()),
     };
-    if direction != 0 && variant != "joint" {
-        return Err("forced practice requires joint mode".into());
+    if direction != 0 && !matches!(variant, "joint" | "coach") {
+        return Err("forced practice requires joint or coach mode".into());
     }
     let (x, v) = start(&mut seed.parse()?);
     enum Player {
@@ -361,13 +365,24 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
         dir,
         &[map, &x.to_string(), &v.to_string()],
         |actions, states| {
-            run(
+            run_until(
                 actions,
                 states,
                 render,
                 None,
                 |_, _, _| Ok(()),
                 |ms, pixels| {
+                    if variant == "coach"
+                        && let Player::Paired(model) = &mut player
+                    {
+                        let keys = model.keys(ms, pixels, 0);
+                        if let Some(pair) = model.training_pair.take() {
+                            for value in pair {
+                                samples.extend_from_slice(&value.to_le_bytes());
+                            }
+                        }
+                        return recovery::disturb(ms, keys, direction);
+                    }
                     let mask = image(pixels);
                     let keys = match &mut player {
                         Player::Teacher(model) => model.keys(ms, &mask),
@@ -378,6 +393,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
                     samples.extend_from_slice(&mask);
                     keys
                 },
+                if variant == "coach" { 18000 } else { 60000 },
             )
         },
     )?;
@@ -433,7 +449,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
@@ -465,7 +481,13 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = super::camera_renderer(&vertices, camera != "chase", pitch)?;
     let adaptive = name == "adaptive";
-    let extra = if adaptive { ",messages" } else { "" };
+    let extra = if adaptive {
+        ",messages"
+    } else if name == "correction" {
+        ",reference_frames,forecast_frames"
+    } else {
+        ""
+    };
     println!("map,camera,trial,lateral_m,forward_mps,cp1_ms,cp2_ms,finish_ms{extra}");
     for trial in u32::from(collect)..=count {
         let (x, v) = if trial == 0 {
@@ -521,6 +543,10 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let extra = if adaptive {
             format!(",{}", messages.join(" "))
+        } else if name == "correction"
+            && let Controller::Reactive(cnn) = &model
+        {
+            format!(",{},{}", cnn.counts[0], cnn.counts[1])
         } else {
             String::new()
         };

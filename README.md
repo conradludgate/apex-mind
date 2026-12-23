@@ -794,3 +794,20 @@ keeps the selected controller in `local/a01/tracking/current`.
 Rerun `tracking_report.py` without arguments for the saved comparisons.
 The 5.95 s A04 example uses a randomised start. Omit `--start` for
 standard spawn.
+
+### Learn steering corrections from the tracker
+
+Keep the tracking snapshot above fixed. The following commands collect
+practice drives, train a [steering network](docs/design.md#learned-steering-corrections)
+and compare both drivers on matched starts.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/correction.py
+python3 crates/trackmania/correction_report.py --evaluate
+target/release/examples/a01 --drive --correction a04 --start 943752 4 --watch
+```
+
+The learned version is opt-in. Its checkpoint lives under
+`local/a01/correction/current`. Run `correction_report.py` without arguments
+to summarise the CSVs in `local/evaluation/correction`.

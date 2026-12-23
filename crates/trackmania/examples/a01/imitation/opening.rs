@@ -120,7 +120,7 @@ impl Opening {
         })
     }
 
-    pub(super) fn update(&mut self, ms: usize, now: &[u8; 800]) -> Option<(f32, f32)> {
+    pub(super) fn observe(&mut self, ms: usize, now: &[u8; 800]) {
         if ms == 0 {
             self.active = None;
             self.tracker = Tracker::default();
@@ -139,6 +139,27 @@ impl Opening {
                 }
             }
         }
+    }
+
+    pub(super) fn recognised(&self) -> bool {
+        self.active.is_some()
+    }
+
+    // Nominal views are available only after System Two publishes its plan.
+    // This path never reads the hand controller's phase or feedback state.
+    pub(super) fn nominal(&self, ms: usize) -> Option<(f32, f32, Option<&[u8]>)> {
+        if ms < 600 {
+            return None;
+        }
+        let plan = &self.strategies[self.active?];
+        let bin = (ms as f32 * plan.pace / 100.) as usize;
+        let command = (*plan.steering.get(bin)? * plan.gain).clamp(-1., 1.);
+        let view = plan.reference.as_ref().map(|r| r.masks[bin].as_slice());
+        Some((command, plan.influence, view))
+    }
+
+    pub(super) fn update(&mut self, ms: usize, now: &[u8; 800]) -> Option<(f32, f32)> {
+        self.observe(ms, now);
         // Recall is a System Two decision. No influence before publication.
         if ms < 600 {
             return None;
@@ -157,6 +178,39 @@ impl Opening {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nominal_inputs_are_delayed_and_independent_of_tracker_state() {
+        let mut memory = Opening {
+            strategies: vec![Strategy {
+                cues: vec![vec![12; 800]],
+                steering: vec![0.25; 8],
+                gain: 2.,
+                pace: 1.,
+                influence: 0.9,
+                reference: Some(Reference {
+                    masks: (0..8).map(|v| vec![v; 800]).collect(),
+                    feedback: 0.5,
+                    damping: 5.,
+                    sync: 0.1,
+                }),
+            }],
+            active: None,
+            tracker: Tracker::default(),
+        };
+        memory.observe(0, &[12; 800]);
+        assert!(memory.recognised());
+        memory.tracker.offset = 1.;
+        memory.tracker.error = 5.;
+        assert!(memory.nominal(580).is_none());
+        let (base, strength, view) = memory.nominal(600).unwrap();
+        assert_eq!((base, strength), (0.5, 0.9));
+        assert_eq!(view.unwrap(), &[6; 800]);
+        assert!(memory.nominal(800).is_none());
+        memory.observe(0, &[64; 800]);
+        assert!(!memory.recognised());
+        assert!(memory.nominal(600).is_none());
+    }
 
     #[test]
     fn tracking_uses_bounded_phase_and_follows_horizontal_error() {
