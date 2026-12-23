@@ -934,3 +934,23 @@ The final command repeats the fit and comparison from the saved drives.
 See `local/evaluation/bandit/experience/` for the observer weights,
 scheduler traces and mean views in `clusters.svg`, `without-memory.svg`
 and `relative.svg`. The active driver stays unchanged.
+
+## Recurrent System One reinforcement learning on A01
+
+The [direct reinforcement learning comparison](docs/design.md#direct-reinforcement-learning-for-recurrent-system-one)
+starts both policies from `local/a01/tmx.json` and uses the observer
+from the experience experiment above for scheduling. The driver runs
+from rendered frames alone with a neutral strategy.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/deep.py --run
+python3 crates/trackmania/deep.py
+target/release/examples/a01 --drive --deep-bandit a01 --start 11675483645396738861 1
+```
+
+`--run` restarts the experiment and replaces the three experimental
+checkpoints in `local/a01/deep-*.json`. Without arguments the script
+reports matched results from `local/evaluation/deep`. Training logs
+are in `local/a01/deep`. Use `--deep-base`, `--deep-random` or
+`--deep-bandit` with the A01 drive and evaluation commands.

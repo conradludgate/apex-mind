@@ -30,6 +30,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 
 #[derive(serde::Deserialize)]
 struct Model {
+    depth: Option<[Vec<f32>; 2]>,
     gru: Option<gru::Gru>,
     weights: [Vec<f32>; 6],
     check: Vec<u8>,
@@ -86,6 +87,31 @@ impl Influence {
     }
 }
 
+pub fn deep_mode(name: &str) -> bool {
+    matches!(name, "deep-base" | "deep-random" | "deep-bandit")
+}
+
+// Two zero-padded depthwise convolutions on the 9 x 19 feature map.
+// The central tap starts at one to preserve the pretrained function.
+fn deepen(features: &mut [f32], depth: &[Vec<f32>; 2]) {
+    let mut temp = [0.; 171 * 8];
+    for (kernel, stride, size) in [(&depth[0], 8, 19), (&depth[1], 19 * 8, 9)] {
+        for (i, out) in temp.iter_mut().enumerate() {
+            let position = i / stride % size;
+            let c = i % 8;
+            let mut value = features[i] * kernel[8 + c];
+            if position > 0 {
+                value += features[i - stride] * kernel[c];
+            }
+            if position + 1 < size {
+                value += features[i + stride] * kernel[16 + c];
+            }
+            *out = value.max(0.);
+        }
+        features.copy_from_slice(&temp);
+    }
+}
+
 impl Model {
     fn predict(&self, now: &[u8], previous: &[u8], strategy: &[f32; 256]) -> [f32; 4] {
         self.influenced(now, previous, strategy, Influence::Embedding(100))
@@ -136,6 +162,9 @@ impl Model {
                 }
                 features.extend(linear::<F>(&patch, conv, b).map(|v| v.max(0.)));
             }
+        }
+        if let Some(depth) = &self.depth {
+            deepen(&mut features, depth);
         }
         // Both logit passes see exactly the same visual features and history.
         let visual = features.len();
@@ -353,6 +382,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    pub exploration: Vec<[f32; 4]>,
     pub training_pair: Option<Vec<f32>>,
     collecting: bool,
     correction: Option<correction::Network>,
@@ -420,7 +450,8 @@ impl Cnn {
         let learned_correction =
             progress || matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue");
         let correction_memory = name == "dagger-memory" || readout.is_some();
-        let needs_gru = learned_correction
+        let needs_gru = deep_mode(name)
+            || learned_correction
             || matches!(name, "anticipation" | "tracking")
             || name.ends_with("-gru");
         let solo = matches!(name, "opening-solo" | "distilled");
@@ -522,6 +553,14 @@ impl Cnn {
         } else {
             (8, 32)
         };
+        if deep_mode(name) != model.depth.is_some()
+            || model
+                .depth
+                .as_ref()
+                .is_some_and(|d| d.iter().any(|k| k.len() != 24))
+        {
+            return Err("unexpected depthwise CNN shape".into());
+        }
         if model.gru.is_some() != needs_gru {
             return Err("unexpected recurrent mode".into());
         }
@@ -579,6 +618,7 @@ impl Cnn {
             net.adapt(serde_json::from_slice(&fs::read(dir.join(file))?)?)?;
         }
         Ok(Self {
+            exploration: Vec::new(),
             collecting,
             correction,
             counts: [0; 2],
@@ -667,6 +707,14 @@ impl Cnn {
                 previous,
                 &signal,
                 Influence::Embedding(100),
+                Some(&mut self.recurrent[0]),
+            )
+        } else if self.model.depth.is_some() {
+            self.model.run(
+                &now,
+                previous,
+                &self.strategies[0],
+                influence,
                 Some(&mut self.recurrent[0]),
             )
         } else if slot == 0 {
@@ -762,6 +810,11 @@ impl Cnn {
             }
             return taps([gas, brake, 0., steering], 1., &mut self.residual);
         }
+        let logits = if let Some(noise) = self.exploration.get(ms / 20) {
+            std::array::from_fn(|i| logits[i] + noise[i])
+        } else {
+            logits
+        };
         keyboard(
             logits,
             self.model.steering_gain.unwrap_or(1.),
@@ -889,6 +942,22 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depthwise_filters_do_not_wrap_edges_or_mix_channels() {
+        let mut features = vec![0.; 171 * 8];
+        features[18 * 8] = 2.;
+        features[1] = 3.;
+        let mut horizontal = vec![0.; 24];
+        let mut vertical = vec![0.; 24];
+        horizontal[0] = 1.;
+        horizontal[9] = 1.;
+        vertical[8] = 1.;
+        vertical[1] = 2.;
+        deepen(&mut features, &[horizontal, vertical]);
+        assert_eq!(features[19 * 8 + 1], 6.);
+        assert_eq!(features.iter().sum::<f32>(), 6.);
+    }
 
     #[test]
     fn adaptive_strength_is_published_with_the_message() {

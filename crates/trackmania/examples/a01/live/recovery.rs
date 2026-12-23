@@ -146,6 +146,9 @@ struct Challenge {
     duration: usize,
     direction: u8,
     limit: usize,
+    #[serde(default)]
+    shared_approach: bool,
+    exploration: Option<Vec<[f32; 4]>>,
     guide: Option<[f32; 5]>,
     delta: Option<[f32; 32]>,
     #[serde(default)]
@@ -183,7 +186,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     };
     let (_, train) = campaign(map).ok_or("invalid map")?;
     let school = map == "a01" && mode == "school";
+    let deep = map == "a01" && crate::imitation::deep_mode(mode);
     if !school
+        && !deep
         && !crate::imitation::progress_mode(mode)
         && !matches!(mode.as_str(), "dagger" | "dagger-memory" | "rescue")
     {
@@ -193,7 +198,12 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     for job in &jobs {
         if !job.valid()
             || school != job.guide.is_some()
-            || (job.record_views && !school && mode != "dagger-memory")
+            || job.shared_approach && (!deep || job.exploration.is_some())
+            || job
+                .exploration
+                .as_ref()
+                .is_some_and(|e| !deep || e.len() != job.limit.div_ceil(20))
+            || (job.record_views && !deep && !school && mode != "dagger-memory")
             || job.delta.is_some() && (!train || mode != "dagger-memory")
         {
             return Err("invalid challenge or training split".into());
@@ -203,10 +213,16 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     let render = camera_renderer(&vertices, true, 0.)?;
     for mut job in jobs {
         use crate::imitation::{Controller, school::Guide};
+        let mut approach = job
+            .shared_approach
+            .then(|| Cnn::load(dir, "deep-base", None, Influence::Embedding(100)))
+            .transpose()?;
+        let training = job.exploration.is_some();
         let mut driver = if let Some(weights) = job.guide {
             Controller::School(Guide::load(&dir.join("school/guide.bin"), weights)?)
         } else {
             let mut driver = Cnn::load(dir, mode, None, Influence::Embedding(100))?;
+            driver.exploration = job.exploration.take().unwrap_or_default();
             if let Some(delta) = job.delta {
                 driver.adapt(delta)?;
             }
@@ -214,6 +230,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let (x, v) = start(&mut job.seed);
         let mut changes = 0;
+        let mut masks = Vec::new();
         let mut views = Vec::new();
         let mut commands = Vec::new();
         let splits = simulate(
@@ -227,12 +244,22 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                     None,
                     |_, _, _| Ok(()),
                     |ms, pixels| {
+                        if training {
+                            masks.extend(super::image(pixels));
+                        }
                         if job.record_views && ms.is_multiple_of(100) {
                             views.push(pooled(&super::image(pixels)));
                         }
-                        let keys = driver.keys(ms, pixels, 0);
+                        // Prime the learner on the exact shared observations.
+                        // Its first command at release still incurs the motor delay.
+                        let mut keys = driver.keys(ms, pixels, 0);
+                        if let Some(base) = &mut approach
+                            && ms < job.onset + job.duration
+                        {
+                            keys = base.keys(ms, pixels, 0);
+                        }
                         let applied = job.apply(ms, keys);
-                        if school && job.record_views {
+                        if (school || deep) && job.record_views {
                             // Post-override intentions enter the 100 ms motor queue.
                             commands.push(applied);
                         }
@@ -250,9 +277,12 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let mut result =
             serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":counts});
+        if training {
+            result["masks"] = serde_json::json!(masks);
+        }
         if job.record_views {
             result["views"] = serde_json::json!(views);
-            if school {
+            if school || deep {
                 result["commands"] = serde_json::json!(commands);
             }
         }
@@ -299,6 +329,8 @@ mod tests {
             duration: 180,
             direction: 8,
             limit: 18000,
+            shared_approach: false,
+            exploration: None,
             guide: None,
             delta: None,
             record_views: false,

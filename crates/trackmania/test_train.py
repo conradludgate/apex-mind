@@ -8,6 +8,7 @@ import json
 import numpy as np
 
 import train
+import deep
 import school
 import scheduler
 import bandit_a01
@@ -1038,6 +1039,72 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class DeepTests(unittest.TestCase):
+    def test_reward_requires_time_for_the_motor_delay(self):
+        returns = deep.returns([160, 0, 0], 10)
+        self.assertTrue(np.all(returns[:3] > 0))
+        np.testing.assert_array_equal(returns[3:], 0)
+
+    def test_recovery_requires_matching_clean_finish_and_changed_keys(self):
+        finish = dict(splits=[1, 2, 3], changes=2)
+        miss = dict(splits=[1, 0, 0], changes=1)
+        rows = [finish, miss, finish, dict(finish, changes=0), finish] + [miss] * 5
+        self.assertEqual(deep.eligible(rows), {1, 2, 4})
+
+    def test_handoffs_use_baseline_eligibility_and_same_release_time(self):
+        finish = dict(start=[0., 1.], splits=[1, 2, 3], changes=0)
+        forced = dict(finish, changes=2, splits=[1, 0, 0])
+        jobs = school.mixed_jobs(school.scenarios(6, 1, True))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deep, "REPORT", Path(tmp)), \
+                patch.object(deep, "run", return_value=[finish, forced]) as run:
+            school.save(Path(tmp) / "base.json",
+                        dict(jobs=jobs, results=[finish, forced, finish, finish, finish]))
+            deep.handoff(None)
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                clean, pulse = call.args[2]
+                self.assertEqual(pulse, dict(jobs[1], shared_approach=True))
+                self.assertEqual(clean, dict(pulse, direction=0))
+
+    def test_reinforce_credits_the_more_rewarding_sample(self):
+        jobs = [dict(exploration=np.full((10, 4), sign)) for sign in (1, -1)]
+        rows = [dict(start=[0, 0], masks=[0] * 8000, splits=[ms, 0, 0]) for ms in (180, 0)]
+        with patch.object(deep, "sequence", side_effect=lambda p, m, error: [error]):
+            gradient, = deep.reinforce([np.zeros((10, 4))], jobs, rows)
+        self.assertTrue((gradient[:4] < 0).all())
+        np.testing.assert_array_equal(gradient[4:], 0)
+
+    def test_identity_initialisation_and_gradient_through_both_views_and_memory(self):
+        rng = np.random.default_rng(846)
+        params = capacity.initialize(train.initialize(rng), False, True)
+        kernel = np.zeros((3, 8))
+        kernel[1] = 1
+        params = [x.astype(float) for x in params] + [kernel, kernel.copy()]
+        masks = rng.integers(0, 65, (8, 800))
+        now = masks.reshape(-1, 20, 40) / 64.
+        prev = now[np.maximum(0, np.arange(8) - 5)]
+        images = np.stack([now, now - prev], axis=1)
+        raw = train.forward(params, train.patches(images))[2]
+        flip = train.forward(params, train.patches(images[..., ::-1]))[2]
+        np.testing.assert_allclose(deep.sequence(params, masks),
+                                   (raw + flip[:, [0, 1, 3, 2]]) / 2, atol=1e-6)
+        params[9][:] = rng.normal(0, .05, params[9].shape)
+        error = rng.normal(size=(8, 4))
+        grads = deep.sequence(params, masks, error)
+        for param, grad in zip(params, grads, strict=True):
+            index = np.unravel_index(abs(grad).argmax(), grad.shape)
+            self.assertGreater(abs(grad[index]), 0)
+            def loss():
+                return (deep.sequence(params, masks) * error).sum()
+            eps = 1e-6
+            param[index] += eps
+            high = loss()
+            param[index] -= 2 * eps
+            low = loss()
+            param[index] += eps
+            self.assertAlmostEqual((high-low)/(2*eps), grad[index], places=5)
 
 
 class ExperienceTests(unittest.TestCase):

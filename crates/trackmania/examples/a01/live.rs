@@ -105,7 +105,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "plan-only"
                 | "adaptive"
                 | "influence"
-        ) || super::imitation::progress_mode(name)
+        ) || super::imitation::deep_mode(name)
+            || super::imitation::progress_mode(name)
             || vocabulary_size(name).is_some()
             || super::imitation::frequency(name).is_some())
     {
@@ -147,8 +148,8 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if campaign(flag).is_some() => (flag.as_str(), rest),
         _ => ("a01", rest),
     };
-    if name == Some("school") && map != "a01" {
-        return Err("school requires A01".into());
+    if name.is_some_and(|n| n == "school" || crate::imitation::deep_mode(n)) && map != "a01" {
+        return Err("this driver requires A01".into());
     }
     let assets = dir.join("..").join(map);
     let (request, rest) = parse_request(rest, name)?;
@@ -169,7 +170,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --school | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --school | --deep-base | --deep-random | --deep-bandit | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -486,15 +487,15 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--school | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--school | --deep-base | --deep-random | --deep-bandit | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
     let (model, options) = model_option(options);
     let (influence, options) = parse_influence(model, options)?;
     let name = model.unwrap_or("tmx");
-    if name == "school" && map != "a01" {
-        return Err("school requires A01".into());
+    if (name == "school" || crate::imitation::deep_mode(name)) && map != "a01" {
+        return Err("this driver requires A01".into());
     }
     let (request, options) = parse_request(options, Some(name))?;
     let collect = name == "direct" && options == ["--collect"];

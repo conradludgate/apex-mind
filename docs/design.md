@@ -2625,3 +2625,120 @@ versus 135 under uniform practice across the schedules. More practice
 on a weakness cannot help if every available response fails. A useful
 follow-up is to expand the available actions and measure recovery
 at neighbouring timings on fresh starts.
+
+### Direct reinforcement learning for recurrent System One
+
+Give each practice scheduler the same trainable driver. Both start
+from the A01 TMX imitation checkpoint. The new layers initially
+preserve its function. After initialisation, official crossings
+provide the learning signal. The driver has no reference trajectory,
+planner, pose input or intervention flag. The strategy stays neutral.
+The separate observer only helps group practice opportunities.
+
+The 50 Hz policy takes the current 40 × 20 road mask and its change
+over 100 ms. Follow the original eight-filter convolution with a
+horizontal and a vertical depthwise convolution, each with three
+taps per channel, zero padding, ReLU and identity initialisation.
+The dense layer has 32 units. A 128-unit GRU adds a residual to the
+four keyboard logits through an initially zero projection. Average
+the original and reflected predictions after swapping left and right.
+Maintain separate recurrent state for each view and reset on spawn.
+Use the existing tap accumulator and 100 ms motor delay.
+
+#### Updating the policy from its own drives
+
+Run four attempts on each selected start and disturbance. During
+practice add independent Gaussian noise with standard deviation 0.35
+to each averaged logit on each frame. The noisy logits are the
+continuous policy sample. The environment converts them into keys
+and occasionally overrides steering. REINFORCE only needs the
+log probability of the sample. There is no gradient through the
+keyboard, renderer or simulator.
+
+Each checkpoint pays 0.2 and finishing pays 1. At each intention
+discount future crossings exponentially with a six-second time
+constant, starting after the motor delay. Exclude crossings at or
+before the earliest possible effect. Subtract the average of the
+other three attempts' returns at the same time. Multiply this
+advantage by the sampled noise divided by its variance to obtain
+the ascent direction for each mean logit. Replay the actual masks
+through both views and backpropagate through the entire episode.
+Normalise the combined gradient to unit norm before an Adam update
+at learning rate 0.0001. Zero gradients skip the update. The
+recurrent projection must first move away from zero for the gates
+to receive a gradient.
+
+#### Comparing schedules
+
+Collect 32 disturbed drives from the initial CNN on eight practice
+starts. Use the existing observer with the visual, action, prediction
+error and value change blocks. Omit the raw recurrent state from
+clustering based on the earlier direction separation experiment.
+The driving network still uses its own recurrent state. Fit four
+arms once and use initial finishes as competence estimates.
+
+Each scheduler draws 12 distinct situations without replacement.
+Random practice is uniform across situations. The discounted
+Thompson scheduler observes the change in time-weighted crossing
+score on a separate random start with the selected pulse before
+and after each update. Each new pulse probe uses a fresh start.
+Both methods run the same probes and use matched exploration noise
+by update number. The probe score only updates the bandit. There
+is no checkpoint selection on the test set.
+
+| Arm | Discovery finishes | Random draws | Bandit draws |
+| --- | ---: | ---: | ---: |
+| 0 | 3/14 | 7 | 1 |
+| 1 | 1/3 | 1 | 0 |
+| 2 | 2/13 | 4 | 11 |
+| 3 | 1/2 | 0 | 0 |
+
+Arm 2 contained 12 left disturbances and one right disturbance.
+The bandit practised seven early left, four late left and one late
+right. Random practice drew three early left, four early right,
+one late left and four late right. Exploration yielded 8/48 and
+23/48 finishes respectively. Those figures reflect different
+practice situations. Both policies performed 12 nonzero updates.
+
+Freeze the three checkpoints and disable exploration for panel 6.
+Each of 20 new starts gets a clean drive plus early and late steering
+overrides in each direction. Count paired recovery only where the
+clean drive finished and the override changed at least one key.
+
+| Policy | Clean | Early left | Early right | Late left | Late right | Paired recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial | 7 | 7 | 6 | 7 | 6 | 9/24 |
+| Random | 7 | 3 | 5 | 6 | 7 | 4/25 |
+| Bandit | 4 | 5 | 3 | 4 | 9 | 4/15 |
+
+No policy finished all five conditions on any start. The two trained
+policies finished disjoint sets of clean starts. Their paired recovery
+rates therefore describe different situations. The bandit finished
+21 of 80 disturbances, random practice 21 and the initial policy 26.
+
+#### Isolating the approach to a mistake
+
+Run both learners on the 24 effective interventions where the initial
+driver finished the corresponding clean start. Let that initial
+driver control the car through the intervention while the learner
+updates its recurrent state on the actual frames. Hand over at the
+first unforced intention. The last 100 ms of commands already in the
+queue still apply. Verify identical starts and intervention counts.
+Repeat the handoff without an intervention at the same time to test
+whether the learner can continue an undisturbed drive. These 96
+additional attempts use the same test panel and do not update weights.
+
+The bandit learner finished 3/24 disturbed handoffs and the random
+learner 2/24. The initial driver finished 9/24 on those same pulses.
+Both learners finished 7/24 clean handoffs. Neither finished both
+members of any handoff pair. A single training seed, seven distinct
+cleanly finishable starts and weak clean continuation give little
+evidence of a scheduler advantage. The initial driver defines this
+subset, so it is especially favourable to that driver.
+
+Keep all three neural drivers experimental and the separate A01
+school checkpoint unchanged. The bandit timed out after one checkpoint
+on start 6673369883302832487. The README uses a verified 29.04 s
+finish on start 11675483645396738861. A future comparison should
+reserve some practice for clean driving and constrain how much an
+update can move the policy away from successful behaviour.
