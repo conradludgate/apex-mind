@@ -53,7 +53,10 @@ def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequ
         # Freeze the critic baseline before learning from these returns.
         advantage = ep.returns(HORIZON) - critic.predict(ep.observations)
         noise = np.array(job["exploration"], np.float32)[:len(masks)]
-        batch.append((masks, actor(params, masks), noise, advantage))
+        inputs = row.pop("policy_input", masks)
+        if len(inputs) != len(masks):
+            raise ValueError("misaligned visual observations")
+        batch.append((inputs, actor(params, inputs), noise, advantage))
     advantages = np.concatenate([item[-1] for item in batch])
     scale = max(advantages.std(), 1e-5)
     centre = advantages.mean()

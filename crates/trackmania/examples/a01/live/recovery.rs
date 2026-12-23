@@ -242,6 +242,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         let (x, v) = start(&mut job.seed);
         let mut changes = 0;
         let mut masks = Vec::new();
+        let mut rgb = String::new();
         let mut views = Vec::new();
         let mut commands = Vec::new();
         let mut gates = Vec::new();
@@ -266,6 +267,13 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                             crate::imitation::vision::sample(pixels, &mut samples);
                         }
                         let record = job.record_views && ms.is_multiple_of(100);
+                        if training && mode == "deep-shared" {
+                            const HEX: &[u8] = b"0123456789abcdef";
+                            for x in crate::imitation::shared::rgb(pixels) {
+                                rgb.push(HEX[(x >> 4) as usize] as char);
+                                rgb.push(HEX[(x & 15) as usize] as char);
+                            }
+                        }
                         if training || record {
                             let view = match &driver {
                                 Controller::Reactive(cnn) => cnn.observe(pixels),
@@ -308,6 +316,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         if training {
             if mode == "deep-curious" {
                 result["gates"] = serde_json::json!(gates);
+            }
+            if mode == "deep-shared" {
+                result["rgb"] = rgb.into();
             }
             result["masks"] = serde_json::json!(masks);
         }

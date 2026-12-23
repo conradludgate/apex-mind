@@ -22,18 +22,22 @@ def gate(weights, signals):
     return 1 / (1 + np.exp(-(signals[:, :64] @ weights[:64] + weights[64])))
 
 
-def sequence(params, masks, error=None, prediction_weight=0., world=None):
+def sequence(params, masks, error=None, prediction_weight=0., world=None, *, input_grad=False):
     planner = params[12:-1]
     raw, cache = together.plan(planner, masks, world)
     trust = gate(params[-1], raw)[:, None]
-    result = deep.sequence(params[:12], masks, error, signals=raw * trust)
+    result = deep.sequence(params[:12], masks, error, signals=raw * trust, input_grad=input_grad)
     if error is None:
         return result
-    motor, incoming = result
+    motor, incoming = result[:2]
     dz = (incoming * raw).sum(1) * trust[:, 0] * (1 - trust[:, 0])
     grad = np.append(raw[:, :64].T @ dz, dz.sum())
     upstream = incoming * trust
     upstream[:, :64] += dz[:, None] * params[-1][:64]
+    if input_grad:
+        planning, visual = together.plan_grad(planner, cache, upstream, prediction_weight,
+                                               input_grad=True)
+        return motor + planning + [grad], result[2], visual
     return motor + together.plan_grad(planner, cache, upstream, prediction_weight) + [grad]
 
 

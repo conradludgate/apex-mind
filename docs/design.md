@@ -3218,3 +3218,84 @@ in the input swap experiment. One training seed and 16 rounds cannot
 establish a learning ceiling. Test reward gradients into a spatial
 encoder next. Colour and region classification alone may discard
 information about boundaries or the approach to a turn.
+
+#### Shared RGB CNN
+
+Learn visual features directly from the same RGB frames for reflexes
+and planning. A turn may require a fast correction now while a landmark
+can predict what comes next. Let both tasks update a single spatial
+encoder. Neither task needs a colour classifier or a road label.
+
+The renderer produces 320 × 180 pixels. Keep the same top 160 rows
+and average each 8 × 8 block per colour channel. Centre the resulting
+40 × 20 RGB image around zero. A 2 × 2 convolution at stride two
+produces 16 ReLU channels. A 1 × 1 convolution with a sigmoid produces
+four bounded features at each of 20 × 10 locations. This small encoder
+has 276 trainable parameters. Pack each quartet into a 2 × 2 tile,
+round to the existing 0–64 scale and share the resulting 800 values.
+
+Packing preserves the input shape of the round 36 networks and lets
+both use exactly the same computed features. It costs spatial resolution.
+The existing mirror ensemble flips packed tiles and reverses the
+horizontal order of features within them. The original RGB frame is
+encoded once per observation for the two live systems.
+
+* System One consumes the latest features and their change over 100 ms.
+  Differentiate the action loss through the recurrent controller,
+  overlapping convolution windows, mirror views and the temporal
+  difference, including repeated observations at the start.
+* System Two receives three feature frames every 100 ms. Backpropagate
+  through its causal attention, delayed intentions, trust gate and live
+  forecast residuals. For the auxiliary 600 ms forecast objective, hold
+  future feature targets fixed during each backward pass. Future frames
+  never enter the policy before their observation time.
+* Sum both gradients at the shared features. Treat rounding as identity
+  on the unit scale for backpropagation. Use Adam at 0.002 for the new
+  encoder and retain the existing optimizer history for both systems
+  and trust. Episodic retrieval and candidate selection stay discrete.
+
+Store downsampled RGB on successful new attempts so replay can pass
+through the current encoder. Earlier successes have only historical
+features and can train the downstream policy. World memory still
+replaces old transitions over time. Its visual keys can drift as the
+encoder changes. The previous progress recognizer remains fixed and
+its calibration on these features is unknown.
+
+**Comparison.** Start with the round 36 world learner, adding a randomly
+initialized shared encoder. Use RGB from the first drive. Both previous
+controls retain the same round 36 starting policy and practice schedule.
+The pointwise RGB control had an existing colour classifier and a
+four-round transition. This comparison measures the complete approaches,
+including those initialization differences. Evaluate the new encoder
+with the original driver before training and with the updated driver
+after practice. All runs use the same two A03 panels. The second panel
+uses 12 additional starts, each clean and with early left and right
+disturbances. These starts have been used in earlier experiments.
+
+#### Shared CNN results
+
+Rounds 37–52 added 64 autonomous drives without further demonstrations.
+The driver finished 5/16 A03 practice drives and missed checkpoint one
+on all 32 A01 and 16 A02 drives. The shared CNN, motor network, planner
+and trust gate all changed in all 16 rounds. Mean feature gradient norms
+were 0.0561 from the motor path and 0.0035 from the planner path. These
+are gradients at the shared representation before the encoder backward
+pass. Their relative sizes do not measure the usefulness of each task.
+
+| Driver | A01 CP1 | A02 CP1 | A03 finishes | Additional A03 CP1 | Additional A03 finishes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Round 36 with initial shared CNN | 0/20 | 0/20 | 6/20 | 30/36 | 11/36 |
+| Round 52 shared CNN | 0/20 | 0/20 | 6/20 | 35/36 | 9/36 |
+| Round 52 pointwise RGB | 0/20 | 0/20 | 2/20 | 36/36 | 4/36 |
+| Round 52 asphalt | 3/20 | 0/20 | 10/20 | 36/36 | 28/36 |
+
+The shared CNN outperformed the pointwise classifier on both A03
+finish counts, but the initial shared CNN already did so. Joint
+practice improved first checkpoint crossings on A03 without improving
+finishes. On the additional panel clean finishes fell from 5/12 to
+2/12 and disturbed finishes rose from 6/24 to 7/24. No policy finished
+A01 or A02. With one initialization and a small number of independent
+starts, this is evidence that the training path works and leaves the
+benefit of continued learning unresolved. A useful next comparison
+would preserve explicit channel axes and more spatial detail in both
+downstream networks, with the same practice budget and multiple seeds.

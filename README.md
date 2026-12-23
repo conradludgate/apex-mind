@@ -1067,3 +1067,23 @@ of `--practice N` adds N rounds per selected learner. Both resume under
 `local/a01/adapt`. Keep the original world export and RGB samples for
 the encoder comparisons. Reports live under `local/evaluation/adapt`.
 Use `--deep-adapt` or `--deep-reference` for live drives.
+
+## Training a shared RGB CNN
+
+With the saved world learner and live A01–A03 fixtures, run
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/shared.py --practice 16 --test
+python3 crates/trackmania/shared.py
+```
+
+The [shared CNN](docs/design.md#shared-rgb-cnn) learns from both
+systems on four autonomous drives per round. It requires no colour
+samples or new demonstrations. Later rounds resume from
+`local/a01/shared/state.npz`. Keep the source world state for the
+initial CNN comparison. Testing writes `local/evaluation/shared`.
+The report also checks and includes earlier asphalt and pointwise RGB
+experiments with matching practice budgets and test starts. Select
+`--deep-shared` for the trained driver or `--deep-shared-start` for
+the initial driver in the Rust example.

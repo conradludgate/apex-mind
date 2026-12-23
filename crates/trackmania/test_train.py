@@ -14,6 +14,7 @@ import motivation
 import world
 import vision
 import adapt
+import shared
 import ppo
 import school
 import scheduler
@@ -1045,6 +1046,86 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class SharedTests(unittest.TestCase):
+    def test_spatial_encoder_gradients_before_rounding(self):
+        rng = np.random.default_rng(383)
+        rgb = rng.integers(0, 256, (2, 2400), dtype=np.uint8)
+        params = [p.astype(float) for p in shared.initialize()]
+        y, cache = shared.encode(params, rgb)
+        self.assertEqual(y.shape, (2, 800))
+        error = rng.normal(size=y.shape)
+        grads = shared.backward(params, cache, error)
+        for p, g in zip(params, grads, strict=True):
+            i = np.argmax(abs(g))
+            eps = 1e-6
+            p.flat[i] += eps
+            high = (shared.encode(params, rgb)[0] * error).sum()
+            p.flat[i] -= 2*eps
+            low = (shared.encode(params, rgb)[0] * error).sum()
+            p.flat[i] += eps
+            self.assertAlmostEqual(g.flat[i], (high-low)/(2*eps), delta=1e-5)
+
+    def test_actions_backpropagate_through_both_views_and_delayed_history(self):
+        rng = np.random.default_rng(664)
+        params = together.initial() + [np.linspace(-.2, .2, 65, dtype=np.float32)]
+        features = rng.uniform(.1, .9, (49, 20, 40)).astype(np.float32)
+        error = np.zeros((49, 4), np.float32)
+        error[36:, 2] = 1
+        _, motor, planner = motivation.sequence(params, features*64, error, input_grad=True)
+        for g in (motor, planner):
+            self.assertGreater(np.linalg.norm(g), 0)
+        # Perturb one coordinate in each of the observation history, recency
+        # difference and current residual paths. Scores use continuous inputs.
+        total = motor + planner
+        for i in (0, 5, 31, 38):
+            j = abs(total[i]).argmax()
+            eps = .0005
+            direction = np.zeros_like(features)
+            direction[i].flat[j] = eps
+            high = motivation.sequence(params, (features+direction)*64)
+            low = motivation.sequence(params, (features-direction)*64)
+            numerical = ((high-low)*error).sum()/(2*eps)
+            self.assertAlmostEqual(total[i].flat[j], numerical, delta=.006)
+
+    def test_forecast_alone_reaches_shared_kernel_with_detached_targets(self):
+        params = together.initial() + [np.zeros(65, np.float32)]
+        rgb = np.random.default_rng(981).integers(0, 256, (60, 2400), dtype=np.uint8)
+        cnn = shared.initialize()
+        features, cache = shared.encode(cnn, rgb)
+        _, motor, planning = motivation.sequence(params, features*64, np.zeros((60, 4)),
+                                                 prediction_weight=1., input_grad=True)
+        np.testing.assert_array_equal(motor, 0.)
+        np.testing.assert_array_equal(planning[30:], 0.)
+        self.assertGreater(np.linalg.norm(shared.backward(cnn, cache, planning)[0]), 0)
+
+    def test_shared_round_updates_every_group_and_retains_rgb(self):
+        rng = np.random.default_rng(831)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.npz"
+            params = together.initial() + [np.zeros(65, np.float32)] + shared.initialize()
+            state = together.resume(path, params)
+            state[-1].append((np.zeros((81, 800), np.uint8), np.zeros((81, 4), np.float32)))
+            progress = motivation.value.Value(400, 316)
+            rows = []
+            for _ in range(2):
+                rgb = rng.integers(0, 256, (91, 2400), dtype=np.uint8)
+                masks = shared.quantize(shared.encode(params[-4:], rgb)[0])
+                rows.append(dict(start=[0, 0], masks=masks, rgb=rgb.tobytes().hex(),
+                                 splits=[900, 1500, 1800]))
+            jobs = [dict(exploration=rng.normal(0, deep.SIGMA, (91, 4))) for _ in rows]
+            planner = world.World(np.empty((0, 97), np.float32))
+            planner, stats = shared.learn(state, 0, progress, planner, 1, 0, jobs, rows)
+            delta = np.array(stats["deltas"])
+            for group in (delta[:12], delta[12:-5], delta[-5:-4], delta[-4:]):
+                self.assertGreater(group.sum(), 0)
+            self.assertTrue(np.all(np.array(stats["visual_gradients"]) > 0))
+            motivation.persist(path, (1, *state[1:]), 0, progress, start=0, episodes=planner.episodes)
+            with patch.object(shared, "ROOT", Path(tmp)):
+                restored = shared.restore()[0]
+            np.testing.assert_array_equal(restored[-1][-1][0], rgb)
+            np.testing.assert_array_equal(restored[2][0][-4], state[2][0][-4])
 
 
 class AdaptTests(unittest.TestCase):

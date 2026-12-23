@@ -49,7 +49,7 @@ def plan(params, masks, world=None):
     return signals.transpose(1, 0, 2).reshape(-1, 256), saved
 
 
-def plan_grad(params, saved, error, prediction_weight):
+def plan_grad(params, saved, error, prediction_weight, *, input_grad=False):
     screens, cache, thought, forecast, pooled, ids, scale, _ = saved
     incoming = error.reshape(-1, 2, 256).transpose(1, 0, 2)[:, DELAY:, :64]
     grad = np.zeros_like(cache[1])
@@ -63,7 +63,19 @@ def plan_grad(params, saved, error, prediction_weight):
         # Binary cross entropy on fractional road occupancy.
         grad[:, :targets.shape[1], 32:] += prediction_weight * (
             forecast[:, :targets.shape[1]] - targets) / targets.size
-    return transformer.backward(params, screens, cache, grad)
+    if not input_grad:
+        return transformer.backward(params, screens, cache, grad)
+    # Future features are detached targets. Differentiate through input history
+    # and the observed side of the live innovation, including mirrored views.
+    grads, ds = transformer.backward(params, screens, cache, grad, input_grad=True)
+    n = pooled.shape[1]
+    frames = np.zeros((2, n, 20, 40), np.float32)
+    indices = np.maximum(0, np.arange(0, n, PERIOD)[:, None] - [0, 5, 10])
+    for view in range(2):
+        np.add.at(frames[view], indices, ds[view].reshape(len(indices), 3, 20, 40))
+    residual = incoming[..., 32:].reshape(2, len(ids), 4, 1, 8, 1)
+    frames[:, DELAY:].reshape(2, len(ids), 4, 5, 8, 5)[:] += residual / 25
+    return grads, frames[0] + frames[1, :, :, ::-1]
 
 
 def sequence(params, masks, error=None, prediction_weight=0.):
@@ -102,7 +114,7 @@ def bootstrap():
     return params
 
 
-def export(name, params, *, trust=None, world=None, vision=None, learned_percent=None):
+def export(name, params, *, trust=None, world=None, vision=None, learned_percent=None, shared=None):
     # Synthetic fixtures check both networks independently in the Rust loader.
     rng = np.random.default_rng(442)
     check = rng.integers(0, 65, (5, 2400), dtype=np.uint8)
@@ -110,7 +122,7 @@ def export(name, params, *, trust=None, world=None, vision=None, learned_percent
     thought = dict(weights=[p.ravel().tolist() for p in params[12:]],
                    check=check.ravel().tolist(), logits=logits.ravel().tolist())
     deep.export(name, params[:12], source=dict(thought=thought, trust=trust, world=world, steering_gain=1.5,
-                                              vision=vision, learned_percent=learned_percent,
+                                              vision=vision, learned_percent=learned_percent, shared=shared,
                                               check=check[0, :1600].tolist()))
 
 

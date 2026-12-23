@@ -81,16 +81,16 @@ def practice(pool, mode, rounds):
     return step+rounds
 
 
-def evaluate(pool, mode, step):
-    REPORT.mkdir(parents=True, exist_ok=True)
-    marker = REPORT / f"{mode}.json"
+def evaluate(pool, mode, step, report_dir=REPORT):
+    report_dir.mkdir(parents=True, exist_ok=True)
+    marker = report_dir / f"{mode}.json"
     marker.unlink(missing_ok=True)
     for suffix in (*world.MAPS, "fresh"):
         track = "a03" if suffix == "fresh" else suffix
         jobs = (school.scenarios(495037, 12, True) if suffix == "fresh" else
                 school.mixed_jobs(school.scenarios(7, 4, True)))
         rows = world.run(pool, mode, [track]*len(jobs), jobs)
-        school.save(REPORT / f"{mode}-{suffix}.json", dict(jobs=jobs, results=rows))
+        school.save(report_dir / f"{mode}-{suffix}.json", dict(jobs=jobs, results=rows))
         print(mode, suffix, motivation.crossings(rows), flush=True)
     school.save(marker, dict(step=step))
 

@@ -74,7 +74,7 @@ def outer(x, grad):
     return x.reshape(-1, x.shape[-1]).T @ grad.reshape(-1, grad.shape[-1])
 
 
-def backward(params, screens, state, error):
+def backward(params, screens, state, error, *, input_grad=False):
     cache, y, scale = state
     grads = [None] * len(params)
     grads[-1] = outer(y, error)
@@ -94,6 +94,8 @@ def backward(params, screens, state, error):
         grads[i] = outer(a, dqkv)
         dx = dx + norm_grad(dqkv @ qkv.T, a, sa)
     grads[0] = outer(screens, dx)
+    if input_grad:
+        return grads, dx @ params[0].T
     return grads
 
 

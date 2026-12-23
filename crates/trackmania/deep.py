@@ -115,7 +115,7 @@ def depth_backward(x, y, kernel, axis, gradient):
     return dx, np.stack([v.sum(axis=(0, 1, 2)) for v in products])
 
 
-def sequence(params, masks, error=None, *, signals=None):
+def sequence(params, masks, error=None, *, signals=None, input_grad=False):
     """Reproduce the Rust mirror ensemble and differentiate its mean logits."""
     now = masks.astype(np.float32).reshape(-1, 20, 40) / 64
     previous = now[np.maximum(0, np.arange(len(now)) - 5)]
@@ -146,7 +146,20 @@ def sequence(params, masks, error=None, *, signals=None):
     if signals is None:
         return gradients
     dense[-256:] = signals.T @ dh
-    return gradients, dh @ params[2][-256:].T
+    incoming = dh @ params[2][-256:].T
+    if input_grad:
+        patches = (dc @ params[0].T).reshape(len(now), 2, 9, 19, 2, 4, 4)
+        # Sum overlapping receptive fields and undo the mirror ensemble.
+        patches = patches[:, 0] + patches[:, 1, :, ::-1, :, :, ::-1]
+        frames = np.zeros_like(images)
+        for i in range(4):
+            for j in range(4):
+                frames[:, :, i:i+18:2, j:j+38:2] += patches[..., i, j].transpose(0, 3, 1, 2)
+        gradient = frames[:, 0] + frames[:, 1]
+        gradient[:-5] -= frames[5:, 1]
+        gradient[0] -= frames[:5, 1].sum(0)
+        return gradients, incoming, gradient
+    return gradients, incoming
 
 
 def returns(splits, size):

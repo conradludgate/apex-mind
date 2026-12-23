@@ -4,6 +4,7 @@ mod forecast;
 mod gru;
 mod opening;
 pub mod school;
+pub mod shared;
 mod together;
 mod transformer;
 pub mod vision;
@@ -35,6 +36,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 struct Model {
     world: Option<world::World>,
     vision: Option<Vec<u8>>,
+    shared: Option<shared::Encoder>,
     learned_percent: Option<u8>,
     trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
@@ -104,6 +106,8 @@ pub fn world_mode(name: &str) -> bool {
         || matches!(
             name,
             "deep-world"
+                | "deep-shared"
+                | "deep-shared-start"
                 | "deep-reference"
                 | "deep-sharp"
                 | "deep-vision"
@@ -570,6 +574,12 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if matches!(file, "deep-shared" | "deep-shared-start") != model.shared.is_some() {
+            return Err("unexpected shared CNN".into());
+        }
+        if let Some(encoder) = &model.shared {
+            encoder.validate()?;
+        }
         if adapting(file) != model.learned_percent.is_some()
             || model.learned_percent.is_some_and(|x| x > 100)
         {
@@ -764,6 +774,9 @@ impl Cnn {
     }
 
     pub fn observe(&self, pixels: &[u8]) -> [u8; 800] {
+        if let Some(encoder) = &self.model.shared {
+            return encoder.encode(&shared::rgb(pixels));
+        }
         match &self.model.vision {
             Some(table) => {
                 let learned = vision::encode(table, pixels);
