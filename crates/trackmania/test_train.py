@@ -16,6 +16,8 @@ import capacity
 import capacity_report
 import tracking
 import correction
+import dagger
+import dagger_report
 import feedback
 import continuous
 import continuous_report
@@ -35,6 +37,54 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_recurrent_steering_validation_resets_and_ignores_padding(self):
+        rng = np.random.default_rng(606)
+        weights = [rng.normal(0, .1, shape).astype(np.float32)
+                   for shape in ((64, 96), (32, 96), (96,), (32, 1))]
+        laps = [(rng.normal(size=(n, 2, 64)).astype(np.float32),
+                 rng.normal(size=(n, 2)).astype(np.float32)) for n in (3, 7)]
+        # Score each lap independently with a fresh state for each view.
+        errors = []
+        for h, y in laps:
+            pred, _ = capacity.gru(weights, h)
+            diff = pred[:, :, 0] - y
+            errors.extend((diff[:, 0] - diff[:, 1]) * .5)
+        self.assertAlmostEqual(dagger.score(weights, dagger.validation(laps)),
+                               float(np.mean(np.square(errors))), places=6)
+
+    def test_recurrent_windows_keep_paired_views_and_episode_boundaries(self):
+        laps = []
+        for start in (0, 100):
+            t = np.arange(start, start + 60)
+            y = np.column_stack([t, -t])
+            laps.append((y[:, :, None], y))
+        h, y = dagger.windows(laps, np.random.default_rng(129))
+        np.testing.assert_array_equal(h[:, :, 0], y)
+        np.testing.assert_array_equal(y[:, ::2], -y[:, 1::2])
+        self.assertTrue((np.diff(y[:, ::2], axis=0) == 1).all())
+
+    def test_dagger_report_rejects_mismatched_disturbances(self):
+        rows = [{(d, "a04", 1): (0, 0, 0) for d in dagger_report.CONDITIONS}
+                for _ in dagger.MODES]
+        rows[-1]["left", "a04", 2] = rows[-1].pop(("left", "a04", 1))
+        with self.assertRaisesRegex(ValueError, "unmatched"):
+            dagger_report.summarize(rows)
+
+    def test_dagger_probes_match_positions_and_validate_key_counts(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dagger_report, "OUTPUT", Path(tmp)):
+            file = Path(tmp) / "probe-dagger-a04.csv"
+            header = "map,trial,lateral_m,forward_mps,steering,initial_m,distance_1s_m,overrides\n"
+            row = "a04,1,0,3,left,0.2,7.5,"
+            key = ("left", "a04", 1, "elevated", "0", "3")
+            file.write_text(header + row + "12\n")
+            result = dagger_report.distances("dagger", ["a04"], {key})
+            self.assertEqual(result[key], (12, .2, 7.5))
+            with self.assertRaisesRegex(ValueError, "unmatched"):
+                dagger_report.distances("dagger", ["a04"], {(*key[:-1], "2")})
+            file.write_text(header + row + "13\n")
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                dagger_report.distances("dagger", ["a04"], {key})
+
     def test_correction_target_and_reference_dropout(self):
         rows = np.zeros((2, 654), np.float32)
         rows[:, 650:] = [[.5, -.5, .25, -.25], [.2, .75, 1., .5]]

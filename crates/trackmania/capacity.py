@@ -43,22 +43,24 @@ def initialize(base, wide, recurrent):
 def gru(weights, hidden):
     # Time-major input. Reset after the recurrent projection.
     w, u, b, out = weights
-    h = np.zeros((hidden.shape[1], MEMORY), hidden.dtype)
+    width = len(u)
+    h = np.zeros((hidden.shape[1], width), hidden.dtype)
     cache = []
     for x in hidden @ w + b:
         prev = h
         a = prev @ u
-        gates = 1 / (1 + np.exp(-(x[:, :2*MEMORY] + a[:, :2*MEMORY])))
+        gates = 1 / (1 + np.exp(-(x[:, :2*width] + a[:, :2*width])))
         r, z = np.split(gates, 2, axis=1)
-        n = np.tanh(x[:, 2*MEMORY:] + r * a[:, 2*MEMORY:])
+        n = np.tanh(x[:, 2*width:] + r * a[:, 2*width:])
         h = z * prev + (1-z) * n
-        cache.append((prev, r, z, n, a[:, 2*MEMORY:], h))
+        cache.append((prev, r, z, n, a[:, 2*width:], h))
     return np.stack([c[-1] for c in cache]) @ out, cache
 
 
 def gru_backward(weights, hidden, cache, error, auxiliary=None):
     w, u, _, out = weights
-    dx = np.empty((*hidden.shape[:2], 3*MEMORY), hidden.dtype)
+    width = len(u)
+    dx = np.empty((*hidden.shape[:2], 3*width), hidden.dtype)
     da = np.empty_like(dx)
     dh = 0
     for t in reversed(range(len(cache))):

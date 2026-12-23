@@ -30,40 +30,58 @@ pub(super) fn features(
 #[derive(serde::Deserialize)]
 pub(super) struct Network {
     weights: [Vec<f32>; 5],
+    memory: Option<[Vec<f32>; 4]>,
+    #[serde(skip)]
+    states: [[f32; 32]; 2],
     check: Vec<Vec<f32>>,
     expected: Vec<f32>,
 }
 
 impl Network {
-    pub fn load(path: &Path) -> RenderResult<Self> {
-        let net: Self = serde_json::from_slice(&fs::read(path)?)?;
-        if net.weights.each_ref().map(Vec::len) != [653 * 64, 64, 64 * 32, 32, 32]
+    pub fn load(path: &Path, recurrent: bool) -> RenderResult<Self> {
+        let mut net: Self = serde_json::from_slice(&fs::read(path)?)?;
+        if recurrent != net.memory.is_some()
+            || net.weights.each_ref().map(Vec::len) != [653 * 64, 64, 64 * 32, 32, 32]
+            || net
+                .memory
+                .as_ref()
+                .is_some_and(|m| m.each_ref().map(Vec::len) != [64 * 96, 32 * 96, 96, 32])
             || net.check.len() != 8
             || net.expected.len() != 8
         {
             return Err("unexpected correction network shape".into());
         }
-        for (x, y) in net.check.iter().zip(&net.expected) {
+        for (x, y) in std::mem::take(&mut net.check)
+            .into_iter()
+            .zip(std::mem::take(&mut net.expected))
+        {
             if x.len() != 653 {
                 return Err("unexpected correction input length".into());
             }
-            let actual = net.predict(x.clone());
+            let actual = net.predict(x);
             if !actual.is_finite() || (actual - y).abs() > 0.0001 {
                 return Err("correction disagrees with trainer".into());
             }
         }
+        net.states = [[0.; 32]; 2];
         Ok(net)
     }
 
-    fn forward(&self, x: &[f32]) -> f32 {
+    fn forward(&mut self, x: &[f32], view: usize) -> f32 {
         let [w, b, v, c, out] = &self.weights;
         let h = linear::<64>(x, w, b).map(|n| n.max(0.));
         let g = linear::<32>(&h, v, c).map(|n| n.max(0.));
-        linear::<1>(&g, out, &[0.])[0]
+        let base = linear::<1>(&g, out, &[0.])[0];
+        match &self.memory {
+            Some(weights) => {
+                base + super::gru::project::<32, 96, 1>(weights, &h, &mut self.states[view])[0]
+            }
+            None => base,
+        }
     }
 
-    pub fn predict(&self, mut x: Vec<f32>) -> f32 {
-        let actual = self.forward(&x);
+    pub fn predict(&mut self, mut x: Vec<f32>) -> f32 {
+        let actual = self.forward(&x, 0);
         for row in x[..600].as_chunks_mut::<20>().0 {
             row.reverse();
         }
@@ -72,13 +90,47 @@ impl Network {
         }
         x[650] *= -1.;
         x[651] *= -1.;
-        (actual - self.forward(&x)) * 0.5
+        (actual - self.forward(&x, 1)) * 0.5
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirrored_corrections_keep_separate_recurrent_states() {
+        let mut net = Network {
+            weights: [
+                vec![0.; 653 * 64],
+                vec![0.; 64],
+                vec![0.; 64 * 32],
+                vec![0.; 32],
+                vec![0.; 32],
+            ],
+            memory: Some([
+                vec![0.; 64 * 96],
+                vec![0.; 32 * 96],
+                vec![0.; 96],
+                vec![0.; 32],
+            ]),
+            states: [[0.; 32]; 2],
+            check: vec![],
+            expected: vec![],
+        };
+        net.weights[0][0] = 1.;
+        let weights = net.memory.as_mut().unwrap();
+        weights[0][64] = 1.;
+        weights[3][0] = 1.;
+        let mut input = vec![0.; 653];
+        input[0] = 1.;
+        let first = net.predict(input.clone());
+        assert_eq!(first, 1_f32.tanh() / 4.);
+        assert_eq!(net.predict(vec![0.; 653]), first / 2.);
+        net.states = [[0.; 32]; 2];
+        input.swap(0, 19);
+        assert_eq!(net.predict(input), -first);
+    }
 
     #[test]
     fn reference_dropout_preserves_motion_and_forecast_error() {

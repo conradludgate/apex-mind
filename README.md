@@ -811,3 +811,21 @@ target/release/examples/a01 --drive --correction a04 --start 943752 4 --watch
 The learned version is opt-in. Its checkpoint lives under
 `local/a01/correction/current`. Run `correction_report.py` without arguments
 to summarise the CSVs in `local/evaluation/correction`.
+
+### Train on the learner's own driving mistakes
+
+Start with the tracking and correction snapshots above. Run one
+[DAgger round and a recurrent comparison](docs/design.md#learning-from-the-drivers-own-mistakes)
+on the same practice data.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/dagger.py
+python3 crates/trackmania/dagger_report.py --evaluate
+target/release/examples/a01 --drive --dagger-memory a04 --start 754391 3 --watch
+```
+
+Use `--dagger` for the version without correction memory. Run
+`dagger_report.py` without arguments to summarise the saved driving
+and recovery CSVs in `local/evaluation/dagger`. The models live in
+`local/a01/dagger/current` and `local/a01/dagger-memory/current`.

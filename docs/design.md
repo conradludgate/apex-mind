@@ -2037,3 +2037,88 @@ on disturbed A14. No unseen start finished cleanly, so we cannot measure
 retention there. Keep the hand tracker for driving. A useful next test
 is to ask the teacher for labels on states reached by the learner, then
 compare a recurrent correction with this memoryless one on fresh starts.
+
+### Learning from the driver's own mistakes
+
+The first correction network only trained on views reached by the
+tracker. One round of dataset aggregation (DAgger) lets that learner
+drive while the tracker labels its actual views. The tracker keeps
+its own alignment and error history. Only the learner chooses keys
+outside the forced steering interval. Both see the same rendered frames.
+No teacher runs during evaluation of the learned policies.
+
+Collect 117 learner drives on A04, A05 and A10 using 13 fresh starts
+per map (generator seed 734911), clean and with each disturbance.
+Combine the resulting 55,724 frames with the original 55,772 teacher
+training frames and retrain the same MLP from scratch. Keep the same
+12,877 teacher validation frames. This comparison also increases the
+amount of training data and number of optimiser steps, so it cannot
+isolate the value of learner views from the value of extra training.
+
+For the memory variant, freeze that MLP and train a 32-unit GRU
+on its first 64 hidden activations to predict the remaining steering
+error. Use separate states and shared weights for the two mirrored
+views. Each update samples 32 windows of 48 consecutive observations
+(960 ms), hiding the reference every fourth update. Score full
+validation sequences with state reset at the start of each drive.
+The original System One GRU, System Two, delays and keyboard conversion
+stay fixed for all four drivers.
+
+| Steering validation MSE | Original learner | DAgger | DAgger + GRU |
+| --- | ---: | ---: | ---: |
+| Recalled plan | 0.0640 | 0.0623 | 0.0608 |
+| Reference hidden | 0.2025 | 0.2073 | 0.2083 |
+
+Use seed 754391 for 12 fresh random starts per map. Exclude standard
+spawn. Repeat each start with forced left and right steering for
+240 ms at four seconds. Compare finishes over 60 seconds and check
+the intervention separately in short paired drives. The scorer counts
+how many of the 12 forced key decisions differ from the driver's intent.
+It measures 3D distance to that driver's own undisturbed position at
+4.34 and 5.34 seconds. The first sample is when the override ends
+after the motor delay. The second precedes the earliest A04 finish.
+Only the scorer reads poses. Closeness to a failed clean path can
+still score well, so interpret distances alongside course progress.
+
+| A04, A05, A10 | Tracker | Original learner | DAgger | DAgger + GRU |
+| --- | ---: | ---: | ---: | ---: |
+| Clean finishes / 36 | 20 | 6 | 15 | 17 |
+| Forced left finishes / 36 | 0 | 2 | 1 | 1 |
+| Forced right finishes / 36 | 13 | 7 | 16 | 13 |
+| All disturbed finishes / 72 | 13 | 9 | 17 | 14 |
+| At least one changed decision for every driver / 67 | 8 | 9 | 12 | 9 |
+| At least six changed decisions for every driver / 54 | 0 | 4 | 2 | 2 |
+| Mean distance after 1 s on those 54 (m) | 15.51 | 14.55 | 16.78 | 14.45 |
+
+A04 accounts for seven of the nine additional clean finishes from
+DAgger. Both new models finished all 12 random starts there but missed
+the stationary spawn, which the tracker finished. On A05 each learned
+model finished once cleanly. On A10 the GRU improved clean finishes
+from two to four while disturbed finishes fell from four to one.
+
+All four drivers finished the same five of ten disturbed drives on
+the five starts they all completed cleanly. On A04 forcing right
+changed just one decision on average for both new models. Forcing
+left changed all 12 and put them roughly 30 m off their clean paths
+a second later. The changed-decision thresholds are exploratory
+checks prompted by this asymmetry. Even the stricter subset has
+different initial displacements and clean paths between drivers.
+These results show better clean driving on familiar starts with
+little evidence of improved recovery.
+
+| Unseen A13–A15 | Tracker | Original learner | DAgger | DAgger + GRU |
+| --- | ---: | ---: | ---: | ---: |
+| Clean checkpoint crossings in 36 drives | 8 | 6 | 6 | 8 |
+| Disturbed checkpoint crossings in 72 drives | 19 | 17 | 14 | 14 |
+| Finishes / 108 | 0 | 0 | 0 | 0 |
+| Mean initial distance on 43 stronger interventions (m) | 0.203 | 0.189 | 0.145 | 0.146 |
+| Mean distance after 1 s on those 43 (m) | 4.118 | 2.712 | 2.219 | 2.066 |
+
+Here the stronger interventions again changed at least six decisions
+for every driver. The GRU stayed closest to its clean trajectory on
+average, but all four drivers diverged from their own paths over that
+second. Neither new model improved progress after a disturbance.
+All learned drivers ran with forecast feedback and no recalled view
+on every unseen start. Keep the new models opt-in. A next experiment
+could reward progress after an unexpected intervention directly,
+including situations where the tracker also fails.

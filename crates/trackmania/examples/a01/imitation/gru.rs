@@ -35,17 +35,26 @@ impl Gru {
     }
 
     pub fn step(&self, input: &[f32], state: &mut [f32; 128]) -> [f32; 4] {
-        let [w, u, b, out] = &self.weights;
-        let x = linear::<384>(input, w, b);
-        let a = linear::<384>(state, u, &[0.; 384]);
-        let gate = |i: usize| 1. / (1. + (-(x[i] + a[i])).exp());
-        for (i, h) in state.iter_mut().enumerate() {
-            let z = gate(i + 128);
-            let n = (x[i + 256] + gate(i) * a[i + 256]).tanh();
-            *h = z * *h + (1. - z) * n;
-        }
-        linear(state, out, &[0.; 4])
+        project::<128, 384, 4>(&self.weights, input, state)
     }
+}
+
+pub(super) fn project<const H: usize, const G: usize, const O: usize>(
+    weights: &[Vec<f32>; 4],
+    input: &[f32],
+    state: &mut [f32; H],
+) -> [f32; O] {
+    assert_eq!(G, 3 * H);
+    let [w, u, b, out] = weights;
+    let x = linear::<G>(input, w, b);
+    let a = linear::<G>(state, u, &[0.; G]);
+    let gate = |i: usize| 1. / (1. + (-(x[i] + a[i])).exp());
+    for (i, h) in state.iter_mut().enumerate() {
+        let z = gate(i + H);
+        let n = (x[i + 2 * H] + gate(i) * a[i + 2 * H]).tanh();
+        *h = z * *h + (1. - z) * n;
+    }
+    linear(state, out, &[0.; O])
 }
 
 #[cfg(test)]

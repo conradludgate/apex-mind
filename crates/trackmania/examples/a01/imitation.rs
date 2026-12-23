@@ -394,9 +394,14 @@ impl Cnn {
             "small" | "wide" | "small-gru" | "wide-gru" => Some(name),
             _ => None,
         };
-        let collecting = name == "coach";
-        let name = if collecting { "tracking" } else { name };
-        let learned_correction = name == "correction";
+        let collecting = matches!(name, "coach" | "shadow");
+        let name = match name {
+            "coach" => "tracking",
+            "shadow" => "correction",
+            other => other,
+        };
+        let learned_correction = matches!(name, "correction" | "dagger" | "dagger-memory");
+        let correction_memory = name == "dagger-memory";
         let needs_gru = learned_correction
             || matches!(name, "anticipation" | "tracking")
             || name.ends_with("-gru");
@@ -418,6 +423,8 @@ impl Cnn {
                 | "anticipation"
                 | "tracking"
                 | "correction"
+                | "dagger"
+                | "dagger-memory"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -427,7 +434,14 @@ impl Cnn {
             folder = dir.join(root).join("current").canonicalize()?;
             if matches!(
                 name,
-                "opening" | "apprentice" | "joint" | "anticipation" | "tracking" | "correction"
+                "opening"
+                    | "apprentice"
+                    | "joint"
+                    | "anticipation"
+                    | "tracking"
+                    | "correction"
+                    | "dagger"
+                    | "dagger-memory"
             ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
@@ -533,7 +547,10 @@ impl Cnn {
         Ok(Self {
             collecting,
             correction: if learned_correction {
-                Some(correction::Network::load(&dir.join("correction.json"))?)
+                Some(correction::Network::load(
+                    &dir.join("correction.json"),
+                    correction_memory,
+                )?)
             } else {
                 None
             },
@@ -655,8 +672,15 @@ impl Cnn {
             self.history.pop_front();
         }
         self.history.push_back(now);
-        if let (Some(net), Some(opening)) = (&self.correction, &mut self.opening) {
-            opening.observe(ms, &now);
+        if let (Some(net), Some(opening)) = (&mut self.correction, &mut self.opening) {
+            // In shadow mode the tracker labels the learner's actual trajectory.
+            // Its phase state is private and never affects nominal() or the keys.
+            let teacher = if self.collecting {
+                opening.update(ms, &now)
+            } else {
+                opening.observe(ms, &now);
+                None
+            };
             let [gas, brake, left, right] = logits.map(|v| 1. / (1. + (-v).exp()));
             let reactive = ((right - left) * self.model.steering_gain.unwrap_or(1.)).clamp(-1., 1.);
             let (base, reference) = match opening.nominal(ms) {
@@ -669,13 +693,16 @@ impl Cnn {
             let mut steering = base;
             if ms >= 600 && (reference.is_some() || !opening.recognised()) {
                 self.counts[usize::from(reference.is_none())] += 1;
-                steering += net.predict(correction::features(
-                    &now,
-                    &motion_start,
-                    &signal,
-                    reactive,
-                    reference,
-                ));
+                let features =
+                    correction::features(&now, &motion_start, &signal, reactive, reference);
+                if let Some((target, strength)) = teacher
+                    && reference.is_some()
+                {
+                    let mut pair = features.clone();
+                    pair.push(reactive + strength * (target - reactive));
+                    self.training_pair = Some(pair);
+                }
+                steering += net.predict(features);
             }
             return taps([gas, brake, 0., steering], 1., &mut self.residual);
         }

@@ -93,6 +93,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "anticipation"
                 | "tracking"
                 | "correction"
+                | "dagger"
+                | "dagger-memory"
                 | "small-gru"
                 | "wide-gru"
                 | "rewarded"
@@ -161,7 +163,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -318,7 +320,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
     use super::imitation::{Cnn, Mentor};
     let [map, seed, mode, options @ ..] = args else {
         return Err(
-            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only|opening|apprentice|joint|coach] [--force-left|--force-right]".into(),
+            "usage: a01 --experience MAP SEED paired|TEACHER_GAIN [rewarded|finish-only|opening|apprentice|joint|coach|shadow] [--force-left|--force-right]".into(),
         );
     };
     if !matches!(campaign(map), Some((_, true))) {
@@ -330,14 +332,17 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
         [name] if matches!(name.as_str(), "rewarded" | "finish-only") => name,
         [name]
             if mode == "paired"
-                && matches!(name.as_str(), "opening" | "apprentice" | "joint" | "coach") =>
+                && matches!(
+                    name.as_str(),
+                    "opening" | "apprentice" | "joint" | "coach" | "shadow"
+                ) =>
         {
             name
         }
         _ => return Err("invalid practice variant".into()),
     };
-    if direction != 0 && !matches!(variant, "joint" | "coach") {
-        return Err("forced practice requires joint or coach mode".into());
+    if direction != 0 && !matches!(variant, "joint" | "coach" | "shadow") {
+        return Err("forced practice requires joint, coach or shadow mode".into());
     }
     let (x, v) = start(&mut seed.parse()?);
     enum Player {
@@ -372,7 +377,7 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
                 None,
                 |_, _, _| Ok(()),
                 |ms, pixels| {
-                    if variant == "coach"
+                    if matches!(variant, "coach" | "shadow")
                         && let Player::Paired(model) = &mut player
                     {
                         let keys = model.keys(ms, pixels, 0);
@@ -393,7 +398,11 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
                     samples.extend_from_slice(&mask);
                     keys
                 },
-                if variant == "coach" { 18000 } else { 60000 },
+                if matches!(variant, "coach" | "shadow") {
+                    18000
+                } else {
+                    60000
+                },
             )
         },
     )?;
@@ -449,7 +458,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
@@ -483,7 +492,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let adaptive = name == "adaptive";
     let extra = if adaptive {
         ",messages"
-    } else if name == "correction" {
+    } else if matches!(name, "correction" | "dagger" | "dagger-memory") {
         ",reference_frames,forecast_frames"
     } else {
         ""
@@ -543,7 +552,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let extra = if adaptive {
             format!(",{}", messages.join(" "))
-        } else if name == "correction"
+        } else if matches!(name, "correction" | "dagger" | "dagger-memory")
             && let Controller::Reactive(cnn) = &model
         {
             format!(",{},{}", cnn.counts[0], cnn.counts[1])

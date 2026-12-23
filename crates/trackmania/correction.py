@@ -15,11 +15,12 @@ import train
 ROOT = train.ROOT / "correction"
 OUTPUT = practice.ROOT / "local/evaluation/correction"
 TRACKS = ("a04", "a05", "a10")
+HOLDOUT = 3 * len(TRACKS) * 3
 
 
 def episode(job):
-    track, seed, direction = job
-    cmd = [practice.BINARY, "--experience", track, str(seed), "paired", "coach"]
+    track, seed, direction, driver = job
+    cmd = [practice.BINARY, "--experience", track, str(seed), "paired", driver]
     if direction:
         cmd.append("--force-" + direction)
     run = subprocess.run(cmd, capture_output=True)
@@ -31,9 +32,9 @@ def episode(job):
     return data
 
 
-def collect():
-    seeds = np.random.default_rng(388402).integers(1, 2**63, 16, dtype=np.uint64)
-    jobs = [(track, seed, d) for seed in seeds for track in TRACKS for d in ("", "left", "right")]
+def collect(driver="coach", seed=388402, count=16):
+    seeds = np.random.default_rng(seed).integers(1, 2**63, count, dtype=np.uint64)
+    jobs = [(track, seed, d, driver) for seed in seeds for track in TRACKS for d in ("", "left", "right")]
     with ThreadPoolExecutor(4) as pool:
         return list(pool.map(episode, jobs))
 
@@ -77,8 +78,7 @@ def predict(params, x):
 
 def fit(laps):
     # The final three starts, including both disturbances, are validation only.
-    split = 3 * len(TRACKS) * 3
-    train_rows, validation = np.concatenate(laps[:-split]), np.concatenate(laps[-split:])
+    train_rows, validation = np.concatenate(laps[:-HOLDOUT]), np.concatenate(laps[-HOLDOUT:])
     rng = np.random.default_rng(7339)
     def weights(n, m):
         return rng.normal(0, (2/n)**.5, (n,m)).astype(np.float32)
