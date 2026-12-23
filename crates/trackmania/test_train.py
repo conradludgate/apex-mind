@@ -8,6 +8,7 @@ import json
 import numpy as np
 
 import train
+import school
 import direct
 import openings
 import distill
@@ -1033,6 +1034,61 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class SchoolTests(unittest.TestCase):
+    def test_same_start_and_pulse_with_separate_test_seeds(self):
+        for test in (False, True):
+            jobs = school.scenarios(17, 3, test)
+            self.assertEqual(jobs, school.scenarios(17, 3, test))
+            for offset in range(0, 9, 3):
+                triple = jobs[offset:offset + 3]
+                self.assertEqual([row["direction"] for row in triple], [0, 4, 8])
+                self.assertEqual(len({(r["seed"], r["onset"], r["duration"])
+                                      for r in triple}), 1)
+                self.assertEqual(triple[0]["seed"] >> 63, int(test))
+
+    def test_only_effective_disturbances_on_clean_finishes_count_as_recovery(self):
+        finish = dict(changes=4, splits=[16000, 21000, 26000])
+        missed = dict(changes=2, splits=[16000, 21000, 0])
+        unchanged = dict(finish, changes=0)
+        report = school.metrics([finish, unchanged, missed, missed, finish, finish])
+        self.assertEqual(report["finishes"], [1, 2, 1])
+        self.assertEqual(report["left"]["eligible"], 0)
+        self.assertEqual(report["right"]["eligible"], 1)
+        self.assertEqual(report["right"]["recovered"], 0)
+        self.assertFalse(report["pass"])
+        self.assertFalse(school.metrics([finish, unchanged, finish] * 20)["pass"])
+        self.assertTrue(school.metrics([finish] * 60)["pass"])
+
+    def test_late_probe_changes_only_timing_and_never_updates_state(self):
+        state = dict(round=8, weights=school.INITIAL)
+        original = school.scenarios(3, 2, True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(school, "REPORT", Path(tmp)), \
+                patch.object(school, "run") as run, patch("builtins.print"):
+            run.return_value = [[dict(changes=0, splits=[0, 0, 0])] * len(original)]
+            school.evaluate(None, state, 3, 2, late=True)
+            self.assertEqual(run.call_args.args[1], [school.INITIAL])
+            self.assertEqual(run.call_args.args[2],
+                             [dict(j, onset=j["onset"] + 10000) for j in original])
+            self.assertEqual(state, dict(round=8, weights=school.INITIAL))
+            self.assertTrue((Path(tmp) / "late-round-8-3-2.json").is_file())
+
+    def test_practice_resumes_from_the_winner_and_keeps_it_on_ties(self):
+        finish = dict(splits=[16000, 21000, 26000])
+        missed = dict(splits=[16000, 21000, 0])
+        state = dict(round=0, weights=school.INITIAL)
+        expected = list(school.candidates(school.INITIAL, 1))[1]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(school, "ROOT", Path(tmp)), \
+                patch.object(school, "run") as run, patch("builtins.print"):
+            run.return_value = [[missed] * 9, [finish] * 9] + [[missed] * 9] * 3
+            school.learn(None, state)
+            saved = json.loads((Path(tmp) / "state.json").read_text())
+            self.assertEqual(saved["weights"], expected)
+            run.return_value = [[missed] * 9] * 5
+            school.learn(None, saved)
+            self.assertEqual(run.call_args.args[1][0], expected)
+            self.assertEqual(saved, dict(round=2, weights=expected))
 
 
 if __name__ == "__main__":

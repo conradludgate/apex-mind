@@ -3,6 +3,7 @@ mod correction;
 mod forecast;
 mod gru;
 mod opening;
+pub mod school;
 mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
@@ -837,6 +838,7 @@ impl Direct {
 }
 
 pub enum Controller {
+    School(school::Guide),
     Reactive(Box<Cnn>),
     Direct(Box<Direct>),
 }
@@ -848,7 +850,17 @@ impl Controller {
         size: Option<usize>,
         influence: Influence,
     ) -> RenderResult<Self> {
-        if name == "direct" {
+        if name == "school" {
+            #[derive(serde::Deserialize)]
+            struct State {
+                weights: [f32; 5],
+            }
+            let state: State = serde_json::from_slice(&fs::read(dir.join("school/state.json"))?)?;
+            Ok(Self::School(school::Guide::load(
+                &dir.join("school/guide.bin"),
+                state.weights,
+            )?))
+        } else if name == "direct" {
             let model: transformer::Transformer =
                 serde_json::from_slice(&fs::read(dir.join("direct.json"))?)?;
             model.validate(true)?;
@@ -867,6 +879,7 @@ impl Controller {
 
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
         match self {
+            Self::School(guide) => guide.keys(ms, pixels),
             Self::Reactive(cnn) => cnn.keys(ms, pixels, slot),
             Self::Direct(teacher) => teacher.keys(ms, pixels),
         }

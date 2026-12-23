@@ -146,6 +146,7 @@ struct Challenge {
     duration: usize,
     direction: u8,
     limit: usize,
+    guide: Option<[f32; 5]>,
     delta: Option<[f32; 32]>,
     #[serde(default)]
     record_views: bool,
@@ -181,7 +182,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         return Err("usage: a01 --challenge MAP MODE JSON".into());
     };
     let (_, train) = campaign(map).ok_or("invalid map")?;
-    if !crate::imitation::progress_mode(mode)
+    let school = map == "a01" && mode == "school";
+    if !school
+        && !crate::imitation::progress_mode(mode)
         && !matches!(mode.as_str(), "dagger" | "dagger-memory" | "rescue")
     {
         return Err("invalid challenge driver".into());
@@ -189,6 +192,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     let jobs: Vec<Challenge> = serde_json::from_str(jobs)?;
     for job in &jobs {
         if !job.valid()
+            || school != job.guide.is_some()
             || (job.record_views && mode != "dagger-memory")
             || job.delta.is_some() && (!train || mode != "dagger-memory")
         {
@@ -198,10 +202,16 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = camera_renderer(&vertices, true, 0.)?;
     for mut job in jobs {
-        let mut driver = Cnn::load(dir, mode, None, Influence::Embedding(100))?;
-        if let Some(delta) = job.delta {
-            driver.adapt(delta)?;
-        }
+        use crate::imitation::{Controller, school::Guide};
+        let mut driver = if let Some(weights) = job.guide {
+            Controller::School(Guide::load(&dir.join("school/guide.bin"), weights)?)
+        } else {
+            let mut driver = Cnn::load(dir, mode, None, Influence::Embedding(100))?;
+            if let Some(delta) = job.delta {
+                driver.adapt(delta)?;
+            }
+            Controller::Reactive(Box::new(driver))
+        };
         let (x, v) = start(&mut job.seed);
         let mut changes = 0;
         let mut views = Vec::new();
@@ -228,7 +238,13 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                 )
             },
         )?;
-        let mut result = serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":driver.counts});
+        let counts = if let Controller::Reactive(cnn) = driver {
+            cnn.counts
+        } else {
+            [0, 0]
+        };
+        let mut result =
+            serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":counts});
         if job.record_views {
             result["views"] = serde_json::json!(views);
         }
@@ -275,6 +291,7 @@ mod tests {
             duration: 180,
             direction: 8,
             limit: 18000,
+            guide: None,
             delta: None,
             record_views: false,
         }

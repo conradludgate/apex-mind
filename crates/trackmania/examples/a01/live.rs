@@ -71,7 +71,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
         && let Some(name) = flag.strip_prefix("--")
         && (matches!(
             name,
-            "multi"
+            "school"
+                | "multi"
                 | "pool"
                 | "intent"
                 | "learned"
@@ -146,6 +147,9 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         Some((flag, rest)) if campaign(flag).is_some() => (flag.as_str(), rest),
         _ => ("a01", rest),
     };
+    if name == Some("school") && map != "a01" {
+        return Err("school requires A01".into());
+    }
     let assets = dir.join("..").join(map);
     let (request, rest) = parse_request(rest, name)?;
     let (spawn, rest) = match rest {
@@ -165,7 +169,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --school | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -310,6 +314,28 @@ fn start(seed: &mut u64) -> (f32, f32) {
 }
 
 mod recovery;
+pub fn school_reference(dir: &Path) -> RenderResult<()> {
+    let vertices = geometry(dir)?;
+    let render = super::camera_renderer(&vertices, true, 0.)?;
+    let (expected, keys) = ghost(&std::fs::read_to_string(dir.join("tmx/9141003.txt"))?)?;
+    let (frames, actual) = replay(dir, "a01", &keys, (0., 0.))?;
+    if expected != actual {
+        return Err("unexpected splits".into());
+    }
+    let mut memory = Vec::new();
+    for (pose, key) in frames
+        .iter()
+        .zip(keys.iter().skip(DELAY_TICKS).step_by(FRAME_TICKS))
+    {
+        memory.extend(crate::imitation::school::view(&render(pose)?));
+        memory.push(*key);
+    }
+    std::fs::create_dir_all(dir.join("school"))?;
+    std::fs::write(dir.join("school/guide.tmp"), memory)?;
+    std::fs::rename(dir.join("school/guide.tmp"), dir.join("school/guide.bin"))?;
+    Ok(())
+}
+
 pub use recovery::{challenge, recovery};
 mod practice;
 pub use practice::practice;
@@ -460,13 +486,16 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--school | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
     let (model, options) = model_option(options);
     let (influence, options) = parse_influence(model, options)?;
     let name = model.unwrap_or("tmx");
+    if name == "school" && map != "a01" {
+        return Err("school requires A01".into());
+    }
     let (request, options) = parse_request(options, Some(name))?;
     let collect = name == "direct" && options == ["--collect"];
     let options = if collect { &[][..] } else { options };

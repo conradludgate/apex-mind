@@ -867,3 +867,29 @@ The matching reward-only controls are `--sparse-one` and `--sparse-multi`.
 The checkpoint in `local/a01/progress/current` holds the value models
 and steering updates. Run `progress_report.py` without arguments to
 summarise the saved runs in `local/evaluation/progress`.
+
+## Continuous practice on A01
+
+The [A01 practice experiment](docs/design.md#continuous-practice-on-a01)
+learns visual steering corrections over repeated attempts. It needs
+the A01 live fixtures and `local/a01/tmx/9141003.txt` from the Exchange
+extraction above. It uses a separate map-specific driver.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/school.py --rounds 4
+python3 crates/trackmania/school.py --test 20 --seed 2
+python3 crates/trackmania/school.py --rounds 4
+python3 crates/trackmania/school.py --test 20 --seed 3
+python3 crates/trackmania/school.py --test 20 --seed 3 --late
+target/release/examples/a01 --drive --school a01 --start 6673369883302832487 1
+```
+
+Each additional round resumes from `local/a01/school/state.json` and
+runs 45 episodes. Testing compares the initial and current weights on
+matched starts, saves results in `local/evaluation/school` and leaves
+the checkpoint unchanged. After four rounds, subsequent tests include
+the fourth checkpoint too. Use `--late` to probe just the current driver
+with the same starts and later steering mistakes. Choose a fresh test
+seed for a new panel.
+Training and testing stay on A01 regardless of the score.

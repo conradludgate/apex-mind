@@ -2311,3 +2311,90 @@ Lower prediction error alone did not reliably identify better steering.
 Keep both policies experimental. A useful next comparison would keep
 the approach identical until release, then train on the relative
 outcomes of different actions from that shared situation.
+
+### Continuous practice on A01
+
+Keep the curriculum on one map until a driver can both finish and
+recover. A repeated start can hide brittle steering, so pair a clean
+drive with left and right disturbances on every new start. Lateral
+offset spans ±0.75 m and forward speed spans 0–5 m/s. The environment
+forces one steering direction without announcing the start or release
+to the driver. Score official crossings within 36 seconds.
+
+This experiment isolates a small learnable controller. Early trials
+following the CNN's own fast laps often lost alignment. We selected
+TMX 9141003 from the existing A01 training examples in exploratory
+drives. Render it once, verify its splits and store a sequence of
+80 × 45 road masks and intended keys aligned to the 100 ms
+motor delay. This gives the driver a human route in advance. It is
+specific to A01 and uses neither the CNN nor a live System Two planner.
+
+At 50 Hz the controller aligns visible asphalt to the reference by
+fitting lateral displacement, heading and position in the sequence
+with three regularised least-squares steps. It assumes a locally flat
+road. Exclude the area around the car and its shadow because these
+stay centred even when the driving line changes. Jumps and collisions
+can break the ground plane assumption. For the first
+600 ms it accelerates while estimating alignment. Then it adjusts
+reference steering, follows the matched pedal inputs and converts turns
+into keyboard taps. Only rendered frames and the clock enter live
+inference. Simulator poses stay in the renderer.
+
+Each round tests the current weights and two pairs of opposing
+perturbations on three new starts. The five weights control lateral
+correction, heading correction, turn damping, steering timing and
+clearance from the edge. The clearance signal averages left/right road
+coverage over the next 900 ms of the stored drive. Each checkpoint
+earns 0.12 and a finish earns 1, discounted linearly by up to 10% for
+elapsed time. The highest total wins, retaining the incumbent on a
+tie. Save all attempts and atomically replace the checkpoint after
+each round. Only the driver's own practice outcomes select updates.
+Three starts give a noisy estimate and a winning update can regress.
+After the first four rounds, scale the perturbations to 40% of their
+original size to explore closer to the current weights.
+
+Practice uses 120, 200 or 280 ms pulses starting at 1.8–4.8 s.
+Tests use separate seeds and 180 or 260 ms pulses starting at
+1.9–4.9 s. Report all finishes and separately count recoveries where
+the clean drive finished and the override changed at least one key.
+The provisional threshold requires at least 20 starts, 90% clean
+finishes and 80% finishes in each direction. In each direction at
+least 80% of starts must qualify for paired recovery and at least
+80% of those must finish. Test the same starts with pulses shifted
+ten seconds later to probe recovery outside the practice window.
+Repeat on fresh panels before expanding the curriculum.
+
+The first implementation always accelerated and included the car
+and its shadow in the alignment. Four rounds gave 5/20 clean finishes
+and 2/20 left and 1/20 right on panel 1. Masking the car and using
+the stored pedals together improved the incumbent policies from 9
+to 26 finishes in 36 repeated practice attempts. Their individual
+contributions are unknown. Restart learning with both changes and
+reserve fresh panels for scoring.
+
+Each four-round block uses 180 attempts on 12 distinct random starts.
+Each test panel has 20 new starts. Paired columns show successful
+recoveries among starts with a clean finish and changed steering.
+
+| Panel | Rounds | Clean | Left | Right | Paired left | Paired right |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 | 0 | 13 | 12 | 12 | 9/13 | 7/13 |
+| 2 | 4 | 16 | 16 | 14 | 14/16 | 10/16 |
+| 3 | 0 | 14 | 14 | 12 | 8/14 | 10/14 |
+| 3 | 4 | 15 | 18 | 15 | 15/15 | 10/15 |
+| 3 | 8 | 18 | 16 | 10 | 14/18 | 9/18 |
+| 3 late | 8 | 18 | 13 | 5 | 7/13 | 5/18 |
+
+The eighth checkpoint completed the default stationary start in
+25.21 s and reached both checkpoints on every clean start on panel 3.
+It finished only 6 of 20 starts in all three early conditions, down
+from 10 at round four. Five late left overrides changed no keys.
+Late right overrides changed keys on every attempt. Even among the
+18 clean finishers only five finished after that disturbance.
+
+Keep A02 out. The clean target on one small sample does not establish
+reliability. A total reward can hide a regression in one direction.
+A next experiment should compare candidates on more starts across
+multiple sections and retain the incumbent when the weaker direction
+regresses on a separate practice sample. Reserve new test seeds for
+the final comparison.
