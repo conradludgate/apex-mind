@@ -88,7 +88,10 @@ impl Influence {
 }
 
 pub fn deep_mode(name: &str) -> bool {
-    matches!(name, "deep-base" | "deep-random" | "deep-bandit")
+    matches!(
+        name,
+        "deep-base" | "deep-random" | "deep-bandit" | "deep-ppo-random" | "deep-ppo-bandit"
+    )
 }
 
 // Two zero-padded depthwise convolutions on the 9 x 19 feature map.

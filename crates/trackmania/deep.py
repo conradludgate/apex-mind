@@ -121,9 +121,12 @@ def sequence(params, masks, error=None):
     hidden = h.reshape(len(now), 2, 32)
     offsets, cache = capacity.gru(params[6:10], hidden)
     swap = [0, 1, 3, 2]
-    if error is None:
+    if error is None or callable(error):
         output = logits.reshape(len(now), 2, 4) + offsets
-        return .5 * (output[:, 0] + output[:, 1][:, swap])
+        merged = .5 * (output[:, 0] + output[:, 1][:, swap])
+        if error is None:
+            return merged
+        error = error(merged)
     dy = .5 * np.stack((error, error[:, swap]), axis=1)
     extra, recurrent = capacity.gru_backward(params[6:10], hidden, cache, dy)
     dy = dy.reshape(-1, 4)
@@ -210,14 +213,14 @@ def eligible(rows):
             if i % 5 and row["changes"] and rows[i - i % 5]["splits"][2]}
 
 
-def handoff(pool):
+def handoff(pool, names=("random", "bandit")):
     base = json.loads((REPORT / "base.json").read_text())
     indices = sorted(eligible(base["results"]))
     jobs = []
     for i in indices:
         job = dict(base["jobs"][i], shared_approach=True)
         jobs.extend((dict(job, direction=0), job))
-    for name in ("random", "bandit"):
+    for name in names:
         results = run(pool, name, jobs)
         for i, clean, forced in zip(indices, results[::2], results[1::2], strict=True):
             reference = base["results"][i]

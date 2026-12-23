@@ -60,7 +60,7 @@ class Scheduler:
         self.prior = np.zeros(self.k + 1)
         self.prior[-1] = .1
 
-    def select(self, uniform=False):
+    def select(self, uniform=False, *, cover=False):
         remaining = np.flatnonzero(self.available)
         if not len(remaining):
             raise ValueError("practice pool exhausted")
@@ -75,6 +75,10 @@ class Scheduler:
             mean = covariance @ (self.prior + self.target)
             sample = self.rng.multivariate_normal(mean, .1 ** 2 * covariance)
             active = np.unique(self.labels[remaining])
+            if cover:
+                unseen = np.setdiff1d(active, self.labels[~self.available])
+                if len(unseen):
+                    active = unseen
             arm = active[(context[active] @ sample).argmax()]
             self.context = context[arm]
             index = self.rng.choice(remaining[self.labels[remaining] == arm])

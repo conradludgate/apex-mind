@@ -2742,3 +2742,88 @@ on start 6673369883302832487. The README uses a verified 29.04 s
 finish on start 11675483645396738861. A future comparison should
 reserve some practice for clean driving and constrain how much an
 update can move the policy away from successful behaviour.
+
+### Clipped actor-critic practice
+
+Keep the recurrent CNN, 100 ms motor delay, crossing rewards,
+exploration noise, training starts and evaluation panel from the
+REINFORCE experiment. Restart both policies from the same A01
+imitation weights. Test a combined change to the learning rule,
+practice mix and scheduler. This comparison cannot attribute any
+gain to one component alone.
+
+* A separate 64-unit value network predicts discounted return from
+  the pooled road mask and its change over 100 ms. Compute Monte
+  Carlo advantages against the critic before fitting it on the
+  current four attempts. Align return targets with the earliest time
+  a command can affect the game. Fit for three epochs per update.
+* Standardise advantages over the batch. Run two full-batch Adam
+  steps at 0.00002 using the PPO clipped objective. Compute the joint
+  Gaussian likelihood ratio for all four sampled logits, keeping the
+  original means and noise fixed across epochs. Clip the surrogate
+  ratio at 0.8 and 1.2. This limits the incentive for large changes
+  without imposing a hard bound on the resulting policy.
+* Keep the last 12 successful trajectories in memory. On each update
+  with previous successes, replay one sequence and penalise deviation
+  from its original mean logits with a quarter-weight Gaussian KL
+  penalty. Backpropagate through the full sequence. Replay examples
+  never enter the on-policy advantage or importance ratio.
+* Reserve one of four exploratory drives per update for an undisturbed
+  start. The remaining three share the chosen pulse. Each scheduler
+  gets 12 updates and the same before/after probe budget. The bandit
+  samples among unvisited arms until it has practised each cluster
+  once, then samples normally. The random control draws situations
+  uniformly without replacement throughout.
+
+Reuse the 32 initial discovery results and the 100 baseline evaluation
+drives. Each training schedule uses 48 exploratory drives and 24
+probe drives. Score the two final policies independently from spawn
+and using the shared approach above. For an additional check on
+policy changes, rerun the first four discovery situations with the
+initial network. Feed the same recorded frames to all five policies
+and compare the mean absolute change in requested steering before
+conversion to keyboard taps.
+
+Both schedules used replay on 11 of 12 updates. The bandit drew
+from the four arms 1, 2, 7 and 2 times. It still missed early right
+pulses, since arm membership does not uniquely determine direction
+or timing. The random schedule drew 7, 1, 4 and 0 times. On 6,627
+matched frames, mean absolute steering changes from initialisation
+were 0.00150 for PPO bandit and 0.00092 for PPO random. REINFORCE
+changed steering by 0.00864 and 0.01398 respectively.
+
+| Driver | Clean | Early left | Early right | Late left | Late right | Paired recovery |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Initial | 7 | 7 | 6 | 7 | 6 | 9/24 |
+| REINFORCE random | 7 | 3 | 5 | 6 | 7 | 4/25 |
+| REINFORCE bandit | 4 | 5 | 3 | 4 | 9 | 4/15 |
+| PPO random | 4 | 6 | 4 | 4 | 5 | 4/14 |
+| PPO bandit | 6 | 3 | 2 | 6 | 5 | 6/21 |
+
+Each finish column has 20 starts. Paired recovery requires an
+effective override and a clean finish on the same start. Both PPO
+drivers scored 28.6% on this measure, but only one start was
+cleanly finishable by both. All six paired recoveries for the
+PPO bandit came from late pulses.
+
+Use the same 24 effective interventions on seven starts that the
+initial driver finished cleanly. Hand over control at the first
+unforced intention. Repeat each switch without a disturbance.
+
+| Receiving driver | Clean handoffs | Disturbed handoffs | Finished both |
+| --- | ---: | ---: | ---: |
+| Initial driver continues | 24 | 9 | 9 |
+| REINFORCE random | 7 | 2 | 0 |
+| REINFORCE bandit | 7 | 3 | 0 |
+| PPO random | 13 | 9 | 4 |
+| PPO bandit | 0 | 5 | 0 |
+
+Random PPO matched the starting network on disturbed handoffs, yet
+finished only four paired controls and disturbances. The bandit
+driver failed every undisturbed handoff. Small average changes in
+steering on fixed frames did not preserve closed-loop performance.
+Neither schedule beat the initial policy across full drives. Keep
+both opt-in. These results cover one training seed and one reused
+panel. A useful follow-up would check candidate updates on clean
+continuations and disturbed starts before accepting them, reserving
+a fresh panel for scoring.

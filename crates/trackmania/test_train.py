@@ -9,6 +9,7 @@ import numpy as np
 
 import train
 import deep
+import ppo
 import school
 import scheduler
 import bandit_a01
@@ -1039,6 +1040,64 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class PpoTests(unittest.TestCase):
+    def test_coverage_visits_each_arm_before_repeating(self):
+        agent = scheduler.Scheduler([0, 0, 1, 2, 2, 2, 3], [True] * 7, 32)
+        draws = []
+        for _ in range(7):
+            index = agent.select(cover=True)
+            draws.append(index)
+            agent.update(10 if agent.labels[index] == 2 else -1)
+        self.assertEqual(set(agent.labels[draws[:4]]), set(range(4)))
+        self.assertEqual(sorted(draws), list(range(7)))
+
+    def test_clip_blocks_only_improvements_beyond_the_ratio_bound(self):
+        old = np.zeros((4, 4))
+        noise = np.zeros_like(old)
+        noise[:, 0] = .7
+        mean = np.zeros_like(old)
+        mean[:, 0] = [.1, -.1, -.1, .1]
+        adv = np.array([1., -1., 1., -1.])
+        grad = ppo.clipped_gradient(mean, old, noise, adv)
+        np.testing.assert_array_equal(grad[:2], 0.)
+        self.assertLess(grad[2, 0], 0)
+        self.assertGreater(grad[3, 0], 0)
+
+        def loss(mu):
+            ratio = np.exp((noise**2 - (old + noise - mu)**2).sum(axis=1) / (2 * ppo.VAR))
+            return -np.minimum(adv * ratio, adv * ratio.clip(.8, 1.2)).sum()
+
+        delta = np.ones_like(old) * 1e-6
+        self.assertAlmostEqual(grad.sum(), (loss(mean + delta) - loss(mean - delta)) / 2e-6)
+
+    def test_critic_targets_match_the_actor_motor_delay(self):
+        masks = np.zeros((18, 800), np.uint8)
+        masks[5:] = 64
+        splits = [120, 200, 300]
+        ep = ppo.episode(masks, splits)
+        np.testing.assert_allclose(ep.returns(ppo.HORIZON), deep.returns(splits, 18), rtol=1e-6)
+        np.testing.assert_array_equal(ep.observations[5, 200:], 1.)
+        np.testing.assert_array_equal(ep.observations[10, 200:], 0.)
+
+    def test_replay_retains_only_previous_successes(self):
+        rng = np.random.default_rng(9)
+        params = capacity.initialize(train.initialize(rng), False, True)
+        params.extend([np.ones((3, 8), np.float32) / 3 for _ in range(2)])
+        moments = [[np.zeros_like(p) for p in params] for _ in range(2)]
+        memory = []
+        critic = ppo.value.Value(400, 1)
+        masks = rng.integers(0, 65, (12, 800), dtype=np.uint8)
+        initial = deep.sequence(params, masks)
+        for step in (1, 2):
+            jobs = [dict(exploration=rng.normal(0, .35, (12, 4))) for _ in range(2)]
+            rows = [dict(start=[0., 0.], masks=masks, splits=[140, 180, ms])
+                    for ms in (240 if step == 1 else 0, 0)]
+            stats = ppo.update(params, critic, moments, memory, jobs, rows, step)
+            self.assertEqual(stats["replayed"], step == 2)
+            self.assertEqual(len(memory), 1)
+            np.testing.assert_array_equal(memory[0][1], initial)
 
 
 class DeepTests(unittest.TestCase):

@@ -954,3 +954,21 @@ checkpoints in `local/a01/deep-*.json`. Without arguments the script
 reports matched results from `local/evaluation/deep`. Training logs
 are in `local/a01/deep`. Use `--deep-base`, `--deep-random` or
 `--deep-bandit` with the A01 drive and evaluation commands.
+
+## Clipped actor-critic practice
+
+Run the [PPO comparison](docs/design.md#clipped-actor-critic-practice)
+after the recurrent System One experiment above. It reuses the
+discovery pool, initial weights and evaluation panel from that run.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/ppo.py --run
+python3 crates/trackmania/ppo.py
+```
+
+The run replaces the two PPO checkpoints and their logs. Without
+arguments the script verifies the saved schedules and reports both
+experiments. Use `--deep-ppo-bandit` or `--deep-ppo-random` with
+`--drive` or `--evaluate` on A01. The critics are training aids.
+Driving needs only the corresponding policy checkpoint.
