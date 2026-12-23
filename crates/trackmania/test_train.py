@@ -11,6 +11,7 @@ import train
 import deep
 import together
 import motivation
+import world
 import ppo
 import school
 import scheduler
@@ -1042,6 +1043,66 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class WorldTests(unittest.TestCase):
+    def test_schedule_preserves_pairs_and_a01(self):
+        rounds = [world.curriculum(i) for i in range(1, 13)]
+        for maps in rounds:
+            self.assertEqual(maps[::2], maps[1::2])
+            self.assertIn("a01", maps)
+        self.assertTrue(all(set(m) == {"a01"} for m in rounds[:3]))
+        self.assertTrue(all(set(m) == {"a01", "a02"} for m in rounds[3:6]))
+        self.assertEqual([sum(m.count(k) for m in rounds) for k in world.MAPS], [30, 12, 6])
+
+    def test_visual_recall_requires_predicted_improvement(self):
+        examples = np.zeros((2, 97), np.float32)
+        examples[0, :64] = 1.
+        examples[1, 32] = .5
+        model = world.World(examples)
+        model.dynamics[:] = 0
+        model.dynamics[32, 0] = 1.
+        views = np.zeros((2, 1, 32), np.float32)
+        thoughts = views.copy()
+        sent, scale = model.choose(views, thoughts)
+        np.testing.assert_array_equal(sent, thoughts)
+        model.value[0] = 1.
+        sent, scale = model.choose(views, thoughts)
+        self.assertAlmostEqual(sent[0, 0, 0], .175)
+        self.assertAlmostEqual(scale[0, 0, 0], .65)
+        self.assertEqual(sent[0, 0, 1], 0.)
+
+    def test_world_learns_intention_dependent_dynamics_and_reloads(self):
+        rows = np.zeros((1100, 97), np.float32)
+        rows[::2, 32] = 1.
+        rows[::2, 64] = 1.
+        rows[::2, 96] = .2
+        model = world.World(rows)
+        self.assertEqual(len(model.episodes), 1024)
+        self.assertEqual(len(model.export()["episodes"][0]), 64)
+        forecast = model.predict(rows[:, :32], rows[:, 32:64])
+        self.assertLess(np.mean((forecast[:, 0] - rows[:, 64])**2), .001)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(world, "ROOT", Path(tmp)):
+            path = Path(tmp) / "state.npz"
+            _, *rest = together.resume(path, [np.ones(3)])
+            motivation.persist(path, (36, *rest), 12, motivation.value.Value(400, 316),
+                               start=24, episodes=model.episodes)
+            state, origin, _, start, restored = world.restore()
+            self.assertEqual((state[0], origin, start), (36, 12, 24))
+            np.testing.assert_array_equal(restored.dynamics, model.dynamics)
+            np.testing.assert_array_equal(restored.value, model.value)
+
+    def test_future_observations_only_become_available_after_practice(self):
+        model = world.World(np.empty((0, 97), np.float32))
+        masks = np.zeros((81, 800), np.uint8)
+        masks[80] = 64
+        row = dict(masks=masks, splits=[0]*3, bonuses=[(600, 1.), (800, .5)])
+        samples = model.observe(together.initial()[12:], row)
+        self.assertEqual(samples.shape, (2, 97))
+        self.assertEqual(len(model.episodes), 0)
+        np.testing.assert_array_equal(samples[:, :32], 0.)
+        np.testing.assert_array_equal(samples[:, 64:96], 1.)
+        self.assertAlmostEqual(samples[0, -1], .5*np.exp(-100/6000))
 
 
 class MotivationTests(unittest.TestCase):

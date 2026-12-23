@@ -3025,3 +3025,105 @@ The muted policy still reached further. With zero clean finishes,
 conditional recovery remains undefined. This single run changes
 multiple training signals together and cannot attribute improvements
 to curiosity or progress recognition individually.
+
+#### Episodic planning and a learned world model
+
+System One can react to an unexpected slide with its 100 ms motor
+delay. System Two should learn to anticipate situations that require
+an earlier choice, such as slowing down to improve a later exit.
+On a short familiar track, a reactive policy may already handle most
+decisions. A curriculum with different surfaces, longer sequences
+and visually similar situations gives us a way to test the value of
+planning. Keep the two timescales and the learned trust gate.
+
+**Working memory** stays within the causal transformer for one attempt.
+Every 100 ms it proposes an intention and predicts the road mask at
+delivery. The 600 ms queue still allows multiple messages in flight.
+
+**Episodic memory** holds up to 1,024 transitions across attempts,
+including mistakes. Each contains a 4 × 8 pooled road view, the
+32-component intention sent, the view 1.6 seconds after the request
+and discounted feedback. Credit starts strictly after the 600 ms
+planner and 100 ms motor delays. Store up to ten evenly spaced
+transitions per drive per mirror view, discarding the oldest when
+full. The separate PPO replay buffer still retains successful drives.
+The live planner retrieves by squared distance between views and
+receives only the old view and intention. It has no map ID, coordinates,
+future observations or access to a simulator. Similar corners can be
+confused because the retrieval key lacks history.
+
+**Imagination** uses one learned transition. Ridge regression predicts
+the change in road view from the current view, proposed intention,
+their elementwise product and a bias. Clip the predicted view to the
+unit interval. A second regression scores the predicted view against
+discounted feedback, including intrinsic rewards. Compare the original
+proposal with a mixture of 65% current proposal and 35% nearest recalled
+intention. Send the mixture only if its predicted score improves by
+more than 0.0001. The short forecast used by System One remains separate.
+
+The model learns associations from the learner's own attempts. Later
+commands also influence each future observation, so a high score does
+not establish that the proposed intention caused the outcome. Both PPO
+epochs use the same memory as the rollout. Gradients follow the selected
+branch into the current proposal, treating retrieval and discrete choice
+as fixed. Only after updating the policies do we append transitions and
+refit the two regressions. Persist transitions with the joint learner
+and reconstruct the regressions on resume. Evaluation cannot write to
+either memory.
+
+**Curriculum.** Start from round 24 without further demonstrations.
+Keep the existing visual progress recognizer fixed, with no virtual
+checkpoint feedback on any map. Continue curiosity and official rewards.
+Each round uses two randomized starts, each clean and disturbed.
+Spend three rounds on A01. For three more rounds pair A01 with A02.
+Then alternate A03 and A02 alongside A01, rotating which map receives
+the early disturbance. Every attempt begins at the start. The schedule
+advances by practice count, so A01 can remain unsolved.
+
+**Longer-term tests.** Compare retrieval using recent motion or
+transformer history with the single-view key. Test longer horizons
+against the one-step model, including a separately held-out track.
+E02 is a candidate for a future demonstration experiment. First measure
+unassisted attempts and then compare equal practice budgets with and
+without one example. Keep E02 outside this curriculum. A demonstration
+would also need a way to infer intentions from observations and actions,
+since a human replay contains no System Two messages.
+
+#### First episodic curriculum results
+
+Rounds 25–36 updated both networks and the trust gate in every round.
+The learner retained 960 transitions and five successful drives. The
+table uses practice data scored before each update. MSE compares the
+1.6 second prediction with the actual future mask. Persistence repeats
+the current view. Recall is the mean fraction of proposals replaced by
+a blend in the training reconstruction.
+
+| Map | Practice finishes | Prediction MSE | Persistence MSE | Recall |
+| --- | ---: | ---: | ---: | ---: |
+| A01 | 0/30 | 0.1006 | 0.1248 | 35% |
+| A02 | 0/12 | 0.0151 | 0.0101 | 41% |
+| A03 | 5/6 | 0.1071 | 0.1554 | 51% |
+
+The first four starts of panel 7 each have a clean drive and early
+and late disturbances in both directions. The A03 follow-up uses
+12 new starts from seed 495037, each clean and with early left and
+right disturbances. Disabling recall also removes the world model's
+candidate comparison while retaining the trained transformer and gate.
+
+| Policy | A01 CP1 | A02 CP1 | A03 finishes | Fresh A03 clean | Fresh A03 disturbed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Round 24 | 1/20 | 0/20 | 12/20 | 8/12 | 15/24 |
+| Round 36 planning | 6/20 | 0/20 | 13/20 | 8/12 | 13/24 |
+| Round 36 recall disabled | 4/20 | 0/20 | 14/20 | 7/12 | 21/24 |
+
+Only the planning policy reached A01 CP2, once. No policy finished
+A01 or A02. Mean road occupancy in stored views was 7% on A02, 25%
+on A01 and 29% on A03. Check whether the asphalt mask drops useful
+surface cues before attributing A02 failures to planning.
+
+On fresh A03 starts the initial policy already finished 23/36 drives.
+The trained policy finished 21/36 with planning and 28/36 with recall
+disabled. Better prediction than persistence did not imply better
+choices. The intervention compares inference settings after shared
+training. It cannot tell us whether training without episodic memory
+would do better. These samples share starts and use one training seed.

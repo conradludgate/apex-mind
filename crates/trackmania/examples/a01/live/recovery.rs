@@ -194,7 +194,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     };
     let (_, train) = campaign(map).ok_or("invalid map")?;
     let school = map == "a01" && mode == "school";
-    let deep = map == "a01" && crate::imitation::deep_mode(mode);
+    let deep = crate::imitation::supports_map(mode, map) && crate::imitation::deep_mode(mode);
     if !school
         && !deep
         && !crate::imitation::progress_mode(mode)
@@ -206,7 +206,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     for job in &jobs {
         if !job.valid()
             || school != job.guide.is_some()
-            || job.shared_approach && (!deep || job.exploration.is_some())
+            || job.shared_approach && (map != "a01" || !deep || job.exploration.is_some())
             || job
                 .exploration
                 .as_ref()

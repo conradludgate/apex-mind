@@ -22,9 +22,9 @@ def gate(weights, signals):
     return 1 / (1 + np.exp(-(signals[:, :64] @ weights[:64] + weights[64])))
 
 
-def sequence(params, masks, error=None, prediction_weight=0.):
+def sequence(params, masks, error=None, prediction_weight=0., world=None):
     planner = params[12:-1]
-    raw, cache = together.plan(planner, masks)
+    raw, cache = together.plan(planner, masks, world)
     trust = gate(params[-1], raw)[:, None]
     result = deep.sequence(params[:12], masks, error, signals=raw * trust)
     if error is None:
@@ -54,19 +54,22 @@ def intrinsic(views, estimates):
         yield i, .001 * novel, .05 * gain
 
 
-def feedback(rows, model, age):
+def feedback(rows, model, age, *, supervised=True):
     # Score the entire batch with the previous recognizer. Sample every 200 ms.
     features, labels = [], []
-    strength = fade(age)
+    strength = fade(age) if supervised else 0.
     for row in rows:
         masks = np.asarray(row["masks"], np.uint8).reshape(-1, 800)
         x = ppo.episode(masks, row["splits"]).observations[::10]
         times = np.arange(len(x)) * 200
-        target = np.searchsorted(row["gates"], times, side="right").astype(np.float32) / 16
         pred = model.predict(x).clip(0, 1)
-        row["progress_mse"] = float(np.mean((pred - target)**2))
-        row["zero_mse"] = float(np.mean(target**2))
-        bonuses = [(t, .01 * strength) for t in row["gates"] if strength]
+        bonuses = []
+        if supervised:
+            target = np.searchsorted(row["gates"], times, side="right").astype(np.float32) / 16
+            row["progress_mse"] = float(np.mean((pred - target)**2))
+            row["zero_mse"] = float(np.mean(target**2))
+            labels.append(target)
+            bonuses = [(t, .01 * strength) for t in row["gates"] if strength]
         novelty = progress = 0.
         for i, n, p in intrinsic(x[:, :200], pred):
             if n + p:
@@ -75,7 +78,6 @@ def feedback(rows, model, age):
             progress += p
         row.update(bonuses=bonuses, novelty=float(novelty), progress=progress)
         features.append(x)
-        labels.append(target)
     if strength:
         model.fit_targets(np.concatenate(features), np.concatenate(labels), epochs=8)
 
@@ -96,10 +98,29 @@ def restore(path):
     return state, origin, model
 
 
-def persist(path, state, origin, model):
-    together.persist(path, *state, origin=origin,
+def persist(path, state, origin, model, **extra):
+    together.persist(path, *state, origin=origin, **extra,
                      progress_rng=json.dumps(model.rng.bit_generator.state),
                      **{f"progress_{i}": p for i, p in enumerate(model.params)})
+
+
+def learn(params, critic, moments, memory, jobs, rows, number, age, world=None):
+    before = [p.copy() for p in params]
+
+    def actor(weights, masks, error=None):
+        return sequence(weights, masks, error, prediction_weight=.05 / len(jobs), world=world)
+
+    def optimize(weights, moments, grads, epoch):
+        # The gate starts with fresh Adam moments and its own bias correction.
+        for sl, counter, rate in ((slice(None, -1), number, .00002),
+                                  (slice(-1, None), age, .01)):
+            train.adam(weights[sl], moments[0][sl], moments[1][sl], grads[sl],
+                       2 * counter - 1 + epoch, rate)
+
+    stats = ppo.update(params, critic, moments, memory, jobs, rows, number,
+                       actor=actor, paired=False, optimize=optimize)
+    deltas = [float(np.linalg.norm(p-q)) for p, q in zip(params, before, strict=True)]
+    return stats, deltas
 
 
 def practice(pool, rounds):
@@ -114,21 +135,8 @@ def practice(pool, rounds):
         if any(a["start"] != b["start"] for a, b in zip(rows[::2], rows[1::2], strict=True)):
             raise ValueError("unpaired practice")
         feedback(rows, model, age)
-        before = [p.copy() for p in params]
 
-        def actor(weights, masks, error=None):
-            return sequence(weights, masks, error, prediction_weight=.05 / len(jobs))
-
-        def optimize(weights, moments, grads, epoch):
-            # The gate starts with fresh Adam moments and its own bias correction.
-            for sl, counter, rate in ((slice(None, -1), number, .00002),
-                                      (slice(-1, None), age, .01)):
-                train.adam(weights[sl], moments[0][sl], moments[1][sl], grads[sl],
-                           2 * counter - 1 + epoch, rate)
-
-        stats = ppo.update(params, critic, moments, memory, jobs, rows, number,
-                           actor=actor, paired=False, optimize=optimize)
-        deltas = [float(np.linalg.norm(p-q)) for p, q in zip(params, before, strict=True)]
+        stats, deltas = learn(params, critic, moments, memory, jobs, rows, number, age)
         for job in jobs:
             del job["exploration"]
         school.save(ROOT / f"round-{number}.json",

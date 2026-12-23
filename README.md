@@ -1012,3 +1012,23 @@ Each round adds four drives. No ghost samples are loaded. Use
 or omit arguments to read the report. For A01 `--drive` and `--evaluate`,
 `--deep-curious` uses learned trust. The same weights also support
 `--deep-full`, `--deep-half` and `--deep-quiet` for fixed planner influence.
+
+## Episodic planning on A01–A03
+
+Continue the intrinsic learner using the three maps' live fixtures and
+scenes. This stage reads no demonstration data.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/world.py --practice 12 --test
+python3 crates/trackmania/world.py
+```
+
+The [world model experiment](docs/design.md#episodic-planning-and-a-learned-world-model)
+starts from `local/a01/motivation/state.npz`. Subsequent practice resumes
+`local/a01/world/state.npz` and adds four drives per round. Keep
+`local/a01/deep-prior.json` for the starting policy comparison.
+Use `--test` to refresh `local/evaluation/world` or omit arguments
+to read the matching report. The Rust example accepts `--deep-world`
+for planning, `--deep-local` to disable episodic planning with the
+same trained weights and `--deep-prior` for the starting policy.

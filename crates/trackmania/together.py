@@ -29,7 +29,7 @@ def initial():
     return capacity.initialize(cnn, False, True) + [identity, identity.copy()] + transformer.initialize(191)
 
 
-def plan(params, masks):
+def plan(params, masks, world=None):
     # Both views have independent causal attention histories.
     now = masks.reshape(-1, 20, 40).astype(np.float32) / 64
     pair = np.stack((now, now[..., ::-1]), axis=0)
@@ -42,18 +42,20 @@ def plan(params, masks):
     forecast = 1 / (1 + np.exp(-raw[..., 32:]))
     signals = np.zeros((2, len(now), 256), np.float32)
     ids = np.arange(max(0, len(now) - DELAY)) // PERIOD
-    signals[:, DELAY:, :32] = thought[:, ids]
+    sent, scale = (thought, 1.) if world is None else world.choose(pooled[:, requests], thought)
+    signals[:, DELAY:, :32] = sent[:, ids]
     signals[:, DELAY:, 32:64] = pooled[:, DELAY:] - forecast[:, ids]
-    return signals.transpose(1, 0, 2).reshape(-1, 256), (screens, cache, thought, forecast, pooled, ids)
+    saved = (screens, cache, thought, forecast, pooled, ids, scale, sent)
+    return signals.transpose(1, 0, 2).reshape(-1, 256), saved
 
 
 def plan_grad(params, saved, error, prediction_weight):
-    screens, cache, thought, forecast, pooled, ids = saved
+    screens, cache, thought, forecast, pooled, ids, scale, _ = saved
     incoming = error.reshape(-1, 2, 256).transpose(1, 0, 2)[:, DELAY:, :64]
     grad = np.zeros_like(cache[1])
     for view in range(2):
         np.add.at(grad[view], ids, incoming[view])
-    grad[..., :32] *= 1 - thought**2
+    grad[..., :32] *= scale * (1 - thought**2)
     # The motor policy receives actual minus predicted, hence the minus sign.
     grad[..., 32:] *= -forecast * (1 - forecast)
     targets = pooled[:, DELAY::PERIOD]
@@ -100,14 +102,14 @@ def bootstrap():
     return params
 
 
-def export(name, params, *, trust=None):
+def export(name, params, *, trust=None, world=None):
     # Synthetic fixtures check both networks independently in the Rust loader.
     rng = np.random.default_rng(442)
     check = rng.integers(0, 65, (5, 2400), dtype=np.uint8)
     logits = transformer.forward(params[12:], check[None].astype(np.float32)/64, 1/6)[0]
     thought = dict(weights=[p.ravel().tolist() for p in params[12:]],
                    check=check.ravel().tolist(), logits=logits.ravel().tolist())
-    deep.export(name, params[:12], source=dict(thought=thought, trust=trust, steering_gain=1.5,
+    deep.export(name, params[:12], source=dict(thought=thought, trust=trust, world=world, steering_gain=1.5,
                                               check=check[0, :1600].tolist()))
 
 
@@ -211,7 +213,7 @@ def reference(pool):
 
 
 def forecast_mse(params, masks):
-    _, (_, _, _, forecast, pooled, _) = plan(params[12:], masks)
+    _, (_, _, _, forecast, pooled, _, _, _) = plan(params[12:], masks)
     targets = pooled[0, DELAY::PERIOD]
     persistence = pooled[0, :-DELAY:PERIOD]
     return np.mean((forecast[0, :len(targets)] - targets)**2), np.mean((persistence - targets)**2)

@@ -6,6 +6,7 @@ mod opening;
 pub mod school;
 mod together;
 mod transformer;
+mod world;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -31,6 +32,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 
 #[derive(serde::Deserialize)]
 struct Model {
+    world: Option<world::World>,
     trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
     depth: Option<[Vec<f32>; 2]>,
@@ -90,22 +92,33 @@ impl Influence {
     }
 }
 
+pub fn world_mode(name: &str) -> bool {
+    matches!(name, "deep-world" | "deep-local" | "deep-prior")
+}
+
+pub fn supports_map(name: &str, map: &str) -> bool {
+    map == "a01"
+        || (world_mode(name) && matches!(map, "a02" | "a03"))
+        || (!deep_mode(name) && name != "school")
+}
+
 pub fn deep_mode(name: &str) -> bool {
-    matches!(
-        name,
-        "deep-seed"
-            | "deep-together"
-            | "deep-muted"
-            | "deep-full"
-            | "deep-half"
-            | "deep-quiet"
-            | "deep-curious"
-            | "deep-base"
-            | "deep-random"
-            | "deep-bandit"
-            | "deep-ppo-random"
-            | "deep-ppo-bandit"
-    )
+    world_mode(name)
+        || matches!(
+            name,
+            "deep-seed"
+                | "deep-together"
+                | "deep-muted"
+                | "deep-full"
+                | "deep-half"
+                | "deep-quiet"
+                | "deep-curious"
+                | "deep-base"
+                | "deep-random"
+                | "deep-bandit"
+                | "deep-ppo-random"
+                | "deep-ppo-bandit"
+        )
 }
 
 // Two zero-padded depthwise convolutions on the 9 x 19 feature map.
@@ -530,6 +543,7 @@ impl Cnn {
             None
         };
         let file = match name {
+            "deep-local" => "deep-world",
             "deep-full" | "deep-half" | "deep-quiet" => "deep-curious",
             "deep-muted" => "deep-together",
             "adaptive" => "influence",
@@ -540,7 +554,16 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if (file == "deep-curious") != model.trust.is_some()
+        if (file == "deep-world") != model.world.is_some() {
+            return Err("unexpected world model".into());
+        }
+        if let Some(world) = &model.world {
+            world.validate()?;
+        }
+        if name == "deep-local" {
+            model.world = None;
+        }
+        if (file == "deep-curious" || world_mode(file)) != model.trust.is_some()
             || model.trust.as_ref().is_some_and(|t| t.len() != 65)
         {
             return Err("unexpected trust weights".into());
@@ -550,7 +573,8 @@ impl Cnn {
         } else if name == "deep-half" {
             model.trust = Some(vec![0.; 65]);
         }
-        if matches!(file, "deep-seed" | "deep-together" | "deep-curious") != model.thought.is_some()
+        if (world_mode(file) || matches!(file, "deep-seed" | "deep-together" | "deep-curious"))
+            != model.thought.is_some()
         {
             return Err("unexpected continuous planner".into());
         }
@@ -751,7 +775,13 @@ impl Cnn {
             )
         } else if self.model.depth.is_some() {
             if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
-                signal = channels[0].update(net, ms, &now, self.model.trust.as_deref());
+                signal = channels[0].update(
+                    net,
+                    ms,
+                    &now,
+                    self.model.trust.as_deref(),
+                    self.model.world.as_ref(),
+                );
             }
             self.model.run(
                 &now,
@@ -780,7 +810,13 @@ impl Cnn {
             let flipped = flip(&now);
             let strategy =
                 if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
-                    channels[1].update(net, ms, &flipped, self.model.trust.as_deref())
+                    channels[1].update(
+                        net,
+                        ms,
+                        &flipped,
+                        self.model.trust.as_deref(),
+                        self.model.world.as_ref(),
+                    )
                 } else if let Some(forecast) = &mut self.forecast {
                     forecast.signal(ms, &flipped, true)
                 } else {

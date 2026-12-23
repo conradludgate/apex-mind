@@ -19,6 +19,7 @@ impl Channel {
         ms: usize,
         frame: &[u8; 800],
         trust: Option<&[f32]>,
+        world: Option<&super::world::World>,
     ) -> [f32; 256] {
         if ms.is_multiple_of(100) {
             let previous = self.history.back().unwrap_or(frame);
@@ -34,7 +35,13 @@ impl Channel {
                     *x = v as f32 / 64.;
                 }
             }
-            let output = net.timed_forward(&mut self.memory, &input, 1. / 6.);
+            let mut output = net.timed_forward(&mut self.memory, &input, 1. / 6.);
+            for x in &mut output[..32] {
+                *x = x.tanh();
+            }
+            if let Some(world) = world {
+                world.choose(frame, &mut output);
+            }
             self.pending.push_back((ms + 600, output));
             if self.history.len() == 2 {
                 self.history.pop_front();
@@ -55,7 +62,7 @@ impl Channel {
         let mut signal = [0.; 256];
         if let Some(raw) = self.active {
             for i in 0..32 {
-                signal[i] = raw[i].tanh();
+                signal[i] = raw[i];
                 signal[32 + i] = -1. / (1. + (-raw[32 + i]).exp());
             }
             for (i, &v) in frame.iter().enumerate() {
@@ -102,6 +109,6 @@ mod tests {
         assert_eq!(channel.receive(580, &[64; 800]), [0.; 256]);
         assert!((channel.receive(600, &[64; 800])[32] - 0.5).abs() < 1e-6);
         assert_eq!(channel.receive(680, &[0; 800])[32], -0.5);
-        assert_eq!(channel.receive(700, &[0; 800])[0], 1f32.tanh());
+        assert_eq!(channel.receive(700, &[0; 800])[0], 1.);
     }
 }
