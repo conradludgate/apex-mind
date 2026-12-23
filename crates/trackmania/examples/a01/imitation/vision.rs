@@ -1,6 +1,13 @@
 //! A learned pointwise RGB encoder compiled to a five-bit-per-channel lookup table.
 use super::WIDTH;
 
+pub fn blend(base: &[u8; 800], learned: &[u8; 800], percent: u8) -> [u8; 800] {
+    let p = u16::from(percent);
+    std::array::from_fn(|i| {
+        ((u16::from(base[i]) * (100 - p) + u16::from(learned[i]) * p + 50) / 100) as u8
+    })
+}
+
 fn index(p: &[u8]) -> usize {
     ((p[0] as usize >> 3) << 10) | ((p[1] as usize >> 3) << 5) | (p[2] as usize >> 3)
 }
@@ -34,6 +41,15 @@ pub fn sample(pixels: &[u8], samples: &mut Vec<u16>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn visual_transition_preserves_scale() {
+        let base = [0; 800];
+        let learned = [63; 800];
+        assert_eq!(blend(&base, &learned, 0), base);
+        assert_eq!(blend(&base, &learned, 25), [16; 800]);
+        assert_eq!(blend(&base, &learned, 100), learned);
+    }
+
     #[test]
     fn sampling_and_encoding_share_rgb_bins() {
         let mut pixels = vec![0; 320 * 180 * 4];

@@ -112,6 +112,18 @@ def restore():
     return state, origin, model, state[0], World(np.empty((0, 97), np.float32))
 
 
+def learn(state, origin, model, planner, number, jobs, rows):
+    _, params, moments, critic, memory = state
+    if any(a["start"] != b["start"] for a, b in zip(rows[::2], rows[1::2], strict=True)):
+        raise ValueError("unpaired practice")
+    motivation.feedback(rows, model, number-origin, supervised=False)
+    new = [planner.observe(params[12:-1], r) for r in rows]
+    stats, deltas = motivation.learn(params, critic, moments, memory, jobs, rows,
+                                     number, number-origin, planner)
+    # Both PPO epochs see exactly the same memory as the rollout.
+    return World(np.concatenate([planner.episodes, *new])), stats, deltas
+
+
 def practice(pool, rounds):
     state, origin, model, start, world = restore()
     step, params, moments, critic, memory = state
@@ -122,14 +134,7 @@ def practice(pool, rounds):
         jobs = together.situations(number)
         maps = curriculum(number-start)
         rows = run(pool, "world", maps, jobs)
-        if any(a["start"] != b["start"] for a, b in zip(rows[::2], rows[1::2], strict=True)):
-            raise ValueError("unpaired practice")
-        motivation.feedback(rows, model, number-origin, supervised=False)
-        new = [world.observe(params[12:-1], r) for r in rows]
-        stats, deltas = motivation.learn(params, critic, moments, memory, jobs, rows,
-                                         number, number-origin, world)
-        # Both PPO epochs see exactly the same memory as the rollout.
-        world = World(np.concatenate([world.episodes, *new]))
+        world, stats, deltas = learn(state, origin, model, world, number, jobs, rows)
         for job in jobs:
             del job["exploration"]
         school.save(ROOT / f"round-{number}.json",

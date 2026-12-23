@@ -35,6 +35,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 struct Model {
     world: Option<world::World>,
     vision: Option<Vec<u8>>,
+    learned_percent: Option<u8>,
     trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
     depth: Option<[Vec<f32>; 2]>,
@@ -94,11 +95,21 @@ impl Influence {
     }
 }
 
+fn adapting(name: &str) -> bool {
+    matches!(name, "deep-adapt" | "deep-old-rgb" | "deep-old-driver")
+}
+
 pub fn world_mode(name: &str) -> bool {
-    matches!(
-        name,
-        "deep-world" | "deep-sharp" | "deep-vision" | "deep-local" | "deep-prior"
-    )
+    adapting(name)
+        || matches!(
+            name,
+            "deep-world"
+                | "deep-reference"
+                | "deep-sharp"
+                | "deep-vision"
+                | "deep-local"
+                | "deep-prior"
+        )
 }
 
 pub fn supports_map(name: &str, map: &str) -> bool {
@@ -559,7 +570,13 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
-        if matches!(file, "deep-vision" | "deep-sharp") != model.vision.is_some()
+        if adapting(file) != model.learned_percent.is_some()
+            || model.learned_percent.is_some_and(|x| x > 100)
+        {
+            return Err("invalid visual mix".into());
+        }
+        if (adapting(file) || matches!(file, "deep-vision" | "deep-sharp"))
+            != model.vision.is_some()
             || model
                 .vision
                 .as_ref()
@@ -567,7 +584,7 @@ impl Cnn {
         {
             return Err("invalid visual encoder".into());
         }
-        if matches!(file, "deep-world" | "deep-sharp" | "deep-vision") != model.world.is_some() {
+        if (world_mode(file) && file != "deep-prior") != model.world.is_some() {
             return Err("unexpected world model".into());
         }
         if let Some(world) = &model.world {
@@ -748,7 +765,15 @@ impl Cnn {
 
     pub fn observe(&self, pixels: &[u8]) -> [u8; 800] {
         match &self.model.vision {
-            Some(table) => vision::encode(table, pixels),
+            Some(table) => {
+                let learned = vision::encode(table, pixels);
+                match self.model.learned_percent {
+                    Some(percent) if percent < 100 => {
+                        vision::blend(&image(pixels), &learned, percent)
+                    }
+                    _ => learned,
+                }
+            }
             None => image(pixels),
         }
     }

@@ -207,7 +207,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     let jobs: Vec<Challenge> = serde_json::from_str(jobs)?;
     for job in &jobs {
         if !job.valid()
-            || job.sample_rgb && mode != "deep-world"
+            || job.sample_rgb && !matches!(mode.as_str(), "deep-world" | "deep-adapt")
             || school != job.guide.is_some()
             || job.shared_approach && (map != "a01" || !deep || job.exploration.is_some())
             || job

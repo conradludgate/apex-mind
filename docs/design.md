@@ -3168,3 +3168,53 @@ Keep the asphalt filter as the default. A follow-up could introduce
 a learned spatial feature channel alongside the original observations,
 train the policy to use it through practice and rebuild memory keys
 before removing the original channel.
+
+#### Continuing practice with learned vision
+
+A fixed-policy input swap measures immediate compatibility. To measure
+adaptation, resume two independent learners from the complete round 36
+state. Give each the same 16 rounds of randomized starts, exploration
+noise and forced steering. Each learner drives A01 32 times and A02
+and A03 16 times apiece. No further demonstrations enter either run.
+
+The reference keeps the asphalt filter. The other learner starts with
+the RGB network reconstructed from the previous autonomous samples,
+including its Adam moments. Its initial lookup table exactly matches
+the soft mask experiment. Blend the pooled RGB score into the original
+input at 25%, 50%, 75% and 100% over four rounds. From round 40 onward
+only RGB scores feed the live driver. The shared 40 × 20 input keeps
+the original motor and planner weights usable during the transition.
+
+After each four-drive batch update System One, System Two and trust
+through PPO and the auxiliary forecast objective. Refit the world
+model as new transitions replace old ones. The RGB network gets eight
+Adam steps at 0.001 on centre versus edge samples from the current
+drives. Driving rewards train the downstream CNN. They do not directly
+supervise the RGB classifier. The progress recognizer remains fixed.
+Persist both optimizers, the critic and both memories separately for
+each learner. Historical observations retain their original encoding
+until evicted. By round 52 all 1,024 world transitions in the adapted
+learner come from fully RGB-driven attempts. The RGB network still
+changes during that period.
+
+On A03 the reference finished 13/16 practice drives and the RGB
+learner finished 7/16. Neither finished A01 or A02 during practice.
+Both systems and the trust gate changed in every round in both runs.
+The RGB lookup table changed in all 16 rounds.
+
+| Matched evaluation | A01 CP1 | A02 CP1 | A03 finishes | Additional A03 finishes |
+| --- | ---: | ---: | ---: | ---: |
+| Round 36 asphalt | 6/20 | 0/20 | 13/20 | 21/36 |
+| Round 52 asphalt | 3/20 | 0/20 | 10/20 | 28/36 |
+| Round 36 RGB | 0/20 | 0/20 | 1/20 | 6/36 |
+| Round 52 RGB | 0/20 | 0/20 | 2/20 | 4/36 |
+
+On the additional panel both round 52 learners reached A03 CP1 on
+36/36 drives. With the original RGB network and the adapted driver,
+6/36 finished. With the updated RGB network and original driver,
+5/36 finished. Swapping one component back did little to close the
+gap. These are the same 12 starts and two disturbances per start as
+in the input swap experiment. One training seed and 16 rounds cannot
+establish a learning ceiling. Test reward gradients into a spatial
+encoder next. Colour and region classification alone may discard
+information about boundaries or the approach to a turn.

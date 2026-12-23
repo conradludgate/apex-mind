@@ -13,6 +13,7 @@ import together
 import motivation
 import world
 import vision
+import adapt
 import ppo
 import school
 import scheduler
@@ -1044,6 +1045,43 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class AdaptTests(unittest.TestCase):
+    def test_resume_keeps_rgb_and_optimizer_updates(self):
+        encoder = vision.Encoder()
+        samples = np.array([[91, 81], [34, 81], [91, 50]], np.uint16)
+        encoder.update(samples, 8, .001)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.npz"
+            _, *rest = together.resume(path, [np.ones(3)])
+            motivation.persist(path, (40, *rest), 12, motivation.value.Value(400, 316),
+                               start=36, episodes=np.zeros((4, 97), np.float32), **encoder.save())
+            state, _, _, start, planner, other = adapt.restore(path, "adapt")
+            self.assertEqual(adapt.mix(state[0]-start), 100)
+            self.assertEqual(len(planner.episodes), 4)
+            self.assertEqual(other.step, 8)
+            encoder.update(samples, 8, .001)
+            other.update(samples, 8, .001)
+            for a, b in zip(encoder.params, other.params, strict=True):
+                np.testing.assert_array_equal(a, b)
+
+    def test_synthetic_rollout_updates_both_systems_and_memory(self):
+        rng = np.random.default_rng(425)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = together.resume(Path(tmp)/"state.npz",
+                                    together.initial() + [np.zeros(65, np.float32)])
+        rows = [dict(start=[0, 0], masks=rng.integers(0, 65, (91, 800), dtype=np.uint8),
+                     splits=[1600, 0, 0]) for _ in range(2)]
+        jobs = [dict(exploration=rng.normal(0, deep.SIGMA, (91, 4))) for _ in rows]
+        old = world.World(np.empty((0, 97), np.float32))
+        updated, _, delta = world.learn(state, 0, motivation.value.Value(400, 316),
+                                        old, 1, jobs, rows)
+        self.assertEqual(len(old.episodes), 0)
+        self.assertGreater(len(updated.episodes), 0)
+        self.assertGreater(sum(delta[:12]), 0)
+        self.assertGreater(sum(delta[12:-1]), 0)
+        self.assertGreater(delta[-1], 0)
 
 
 class VisionTests(unittest.TestCase):

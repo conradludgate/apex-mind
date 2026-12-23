@@ -32,32 +32,69 @@ def rgb(keys):
     return np.eye(32, dtype=np.float32)[bins].reshape(-1, 96)
 
 
-def fit(samples):
-    counts = np.stack([np.bincount(x, minlength=32768) for x in samples.T], axis=1)
-    keys = np.flatnonzero(counts.sum(1))
-    x = rgb(keys)
-    rng = np.random.default_rng(930)
-    params = [rng.normal(0, .15, (96, 32)).astype(np.float32), np.zeros(32, np.float32),
-              rng.normal(0, .15, 32).astype(np.float32), np.zeros(1, np.float32)]
-    moments = [[np.zeros_like(p) for p in params] for _ in range(2)]
-    w, b, v, c = params
+class Encoder:
+    """Pointwise RGB network and optimizer, updated only after complete rollouts."""
 
-    def forward(inputs):
+    def __init__(self):
+        rng = np.random.default_rng(930)
+        self.params = [rng.normal(0, .15, (96, 32)).astype(np.float32), np.zeros(32, np.float32),
+                       rng.normal(0, .15, 32).astype(np.float32), np.zeros(1, np.float32)]
+        self.moments = [[np.zeros_like(p) for p in self.params] for _ in range(2)]
+        self.step = 0
+
+    def forward(self, inputs):
+        w, b, v, c = self.params
         h = np.tanh(inputs @ w + b)
         return h, 1 / (1 + np.exp(-(h @ v + c)))
 
-    for step in range(1, 201):
-        h, pred = forward(x)
-        dz = ((counts[keys].sum(1)*pred - counts[keys, 0]) / counts.sum()).astype(np.float32)
-        dh = dz[:, None] * v * (1 - h*h)
-        grads = [x.T @ dh, dh.sum(0), h.T @ dz, dz.sum()]
-        train.adam(params, *moments, grads, step, .02)
-    return np.rint(64*forward(rgb(np.arange(32768)))[1]).astype(np.uint8)
+    def update(self, samples, steps, rate):
+        counts = np.stack([np.bincount(x, minlength=32768) for x in samples.T], axis=1)
+        keys = np.flatnonzero(counts.sum(1))
+        x = rgb(keys)
+        for _ in range(steps):
+            self.step += 1
+            h, pred = self.forward(x)
+            dz = ((counts[keys].sum(1)*pred - counts[keys, 0]) / counts.sum()).astype(np.float32)
+            dh = dz[:, None] * self.params[2] * (1 - h*h)
+            grads = [x.T @ dh, dh.sum(0), h.T @ dz, dz.sum()]
+            train.adam(self.params, *self.moments, grads, self.step, rate)
+
+    def table(self):
+        return np.rint(64*self.forward(rgb(np.arange(32768)))[1]).astype(np.uint8)
+
+    def save(self):
+        arrays = dict(encoder_step=self.step)
+        for i, group in enumerate([self.params, *self.moments]):
+            for j, array in enumerate(group):
+                arrays[f"rgb_{i}_{j}"] = array
+        return arrays
+
+    @classmethod
+    def restore(cls, data):
+        model = cls()
+        model.step = int(data["encoder_step"])
+        for i, group in enumerate([model.params, *model.moments]):
+            for j, array in enumerate(group):
+                array[:] = data[f"rgb_{i}_{j}"]
+        return model
+
+
+def fit(samples):
+    encoder = Encoder()
+    encoder.update(samples, 200, .02)
+    return encoder.table()
+
+
+def pretrained():
+    with np.load(ROOT / "samples.npz") as samples:
+        encoder = Encoder()
+        encoder.update(np.concatenate([samples[k][:-1].reshape(-1, 2) for k in world.MAPS]), 200, .02)
+        return encoder
 
 
 def train_encoder():
+    table = pretrained().table()
     with np.load(ROOT / "samples.npz") as samples:
-        table = fit(np.concatenate([samples[k][:-1].reshape(-1, 2) for k in world.MAPS]))
         for k in world.MAPS:
             held = table[samples[k][-1]] / 64
             print(k, "held-out centre and edge means", held.mean(0), flush=True)

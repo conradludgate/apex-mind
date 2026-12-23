@@ -102,7 +102,7 @@ def bootstrap():
     return params
 
 
-def export(name, params, *, trust=None, world=None):
+def export(name, params, *, trust=None, world=None, vision=None, learned_percent=None):
     # Synthetic fixtures check both networks independently in the Rust loader.
     rng = np.random.default_rng(442)
     check = rng.integers(0, 65, (5, 2400), dtype=np.uint8)
@@ -110,6 +110,7 @@ def export(name, params, *, trust=None, world=None):
     thought = dict(weights=[p.ravel().tolist() for p in params[12:]],
                    check=check.ravel().tolist(), logits=logits.ravel().tolist())
     deep.export(name, params[:12], source=dict(thought=thought, trust=trust, world=world, steering_gain=1.5,
+                                              vision=vision, learned_percent=learned_percent,
                                               check=check[0, :1600].tolist()))
 
 

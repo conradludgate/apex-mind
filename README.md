@@ -1049,3 +1049,21 @@ colours under `local/a01/vision` and results under `local/evaluation/vision`.
 Use `--deep-vision` for probability masks or `--deep-sharp` for binary
 pixel decisions with the A01–A03 live driver. The original policy and
 its training state stay unchanged.
+
+## Continuing practice with learned vision
+
+After the world model and RGB experiments, run
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/adapt.py --practice 16 --test
+python3 crates/trackmania/adapt.py
+```
+
+This runs two [matched training schedules](docs/design.md#continuing-practice-with-learned-vision)
+using the existing world state and autonomous colour samples. Select
+`--mode adapt` or `--mode reference` to run one schedule. Each invocation
+of `--practice N` adds N rounds per selected learner. Both resume under
+`local/a01/adapt`. Keep the original world export and RGB samples for
+the encoder comparisons. Reports live under `local/evaluation/adapt`.
+Use `--deep-adapt` or `--deep-reference` for live drives.
