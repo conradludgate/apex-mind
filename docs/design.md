@@ -3377,3 +3377,45 @@ to zero across channels. That preserves the response to repeated
 legacy frames while allowing distinct responses to RGB features from
 the first round. Repeat across seeds before attributing the results
 to network size.
+
+#### Longer practice with explicit visual channels
+
+Resume from round 52. Keep the CNN, both expanded input layers, trust
+gate, optimizer state and memories intact. Use the same curriculum and
+no additional demonstrations. Evaluate every 16 rounds on the same
+starts and steering disturbances. Continue from each evaluated state
+regardless of its score. Only practice drives update the learner.
+
+Rounds 53–116 added 256 autonomous drives. Both systems, trust and the
+CNN updated in every round. The driver missed checkpoint one on all
+128 A01 attempts and reached it three times in 64 A02 attempts. It
+crossed checkpoint one on every A03 attempt and finished 18/64.
+A03 practice finishes in successive blocks were 3, 6, 3 and 6 of 16.
+
+| Round | A01 CP1 | A02 CP1 | A03 finishes | Additional A03 finishes | Both A03 panels |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 52 | 0/20 | 2/20 | 5/20 | 2/36 | 7/56 |
+| 68 | 0/20 | 1/20 | 2/20 | 6/36 | 8/56 |
+| 84 | 0/20 | 2/20 | 3/20 | 8/36 | 11/56 |
+| 100 | 0/20 | 2/20 | 3/20 | 7/36 | 10/56 |
+| 116 | 0/20 | 0/20 | 4/20 | 4/36 | 8/56 |
+
+No A01 or A02 test drive finished. On A03 the final policy reached
+checkpoint one in 55/56 drives. It finished 0/16 clean attempts and
+8/40 disturbed attempts. All eight overrides changed at least one
+command. Each corresponding clean drive failed, so the steering
+intervention may have helped. Conditional recovery given a clean
+finish is undefined.
+
+Only two of the seven A03 drives finished at round 52 also finished
+at round 116. The final policy gained six other finishes and lost five.
+Round 84 had the most finishes on these repeated starts, including
+2/16 clean drives. This single run shows no sustained improvement in
+reliable completion. Keep round 116 as the continuation state and
+retain the earlier evaluations for comparison.
+
+At round 116 channel-specific deviations accounted for 0.017% of
+System One's input weight norm and 0.423% of System Two's. Averaging
+the channel weights again produced 8/56 A03 finishes, including two
+clean finishes. The learned preferences changed which attempts
+succeeded without improving total finishes on these starts.
