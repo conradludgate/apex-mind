@@ -776,3 +776,21 @@ comparison. Run `python3 crates/trackmania/capacity.py --anticipation`
 and drive with `target/release/examples/a01 --drive --anticipation a03`.
 This [visual prediction experiment](docs/design.md#action-conditioned-visual-prediction)
 writes a separate snapshot under `local/a01/anticipation/current`.
+
+### Track the expected view through a manoeuvre
+
+Start with the anticipation snapshot above. Keep joint practice paused
+during this comparison so the baseline stays paired with its descendant.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/tracking.py
+python3 crates/trackmania/tracking_report.py --evaluate
+target/release/examples/a01 --drive --tracking a04 --start 943752 4 --watch
+```
+
+The [visual tracking experiment](docs/design.md#visually-corrected-strategies)
+keeps the selected controller in `local/a01/tracking/current`.
+Rerun `tracking_report.py` without arguments for the saved comparisons.
+The 5.95 s A04 example uses a randomised start. Omit `--start` for
+standard spawn.

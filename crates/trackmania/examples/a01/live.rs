@@ -91,6 +91,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "small"
                 | "wide"
                 | "anticipation"
+                | "tracking"
                 | "small-gru"
                 | "wide-gru"
                 | "rewarded"
@@ -159,7 +160,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -389,8 +390,8 @@ pub fn experience(dir: &Path, args: &[String]) -> RenderResult<()> {
 }
 
 pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
-    let [map, seed, candidate, limit] = args else {
-        return Err("usage: a01 --trial MAP SEED CANDIDATE LIMIT_MS".into());
+    let [map, seed, candidate, limit, options @ ..] = args else {
+        return Err("usage: a01 --trial MAP SEED CANDIDATE LIMIT_MS [--tracking]".into());
     };
     if !matches!(campaign(map), Some((_, true))) {
         return Err("trial requires a training map".into());
@@ -401,8 +402,13 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
     }
     let candidate = candidate.parse::<usize>()?;
     let (x, v) = start(&mut seed.parse()?);
-    let mut model = super::imitation::Cnn::load(dir, "rewarded", None, Influence::Embedding(100))?;
-    model.try_opening(&dir.join(format!("openings/{candidate}.json")))?;
+    let (driver, plans) = match options {
+        [] => ("rewarded", "openings"),
+        [s] if s == "--tracking" => ("anticipation", "tracking"),
+        _ => return Err("invalid trial mode".into()),
+    };
+    let mut model = super::imitation::Cnn::load(dir, driver, None, Influence::Embedding(100))?;
+    model.try_opening(&dir.join(format!("{plans}/{candidate}.json")))?;
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = renderer(&vertices, true)?;
     let splits = simulate(
@@ -427,7 +433,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };

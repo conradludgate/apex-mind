@@ -389,7 +389,7 @@ impl Cnn {
             "small" | "wide" | "small-gru" | "wide-gru" => Some(name),
             _ => None,
         };
-        let needs_gru = name == "anticipation" || name.ends_with("-gru");
+        let needs_gru = matches!(name, "anticipation" | "tracking") || name.ends_with("-gru");
         let solo = matches!(name, "opening-solo" | "distilled");
         let (dir, name, period) = if capacity.is_some() {
             folder = dir.join("capacity/current").canonicalize()?;
@@ -406,6 +406,7 @@ impl Cnn {
                 | "apprentice"
                 | "joint"
                 | "anticipation"
+                | "tracking"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -415,7 +416,7 @@ impl Cnn {
             folder = dir.join(root).join("current").canonicalize()?;
             if matches!(
                 name,
-                "opening" | "apprentice" | "joint" | "anticipation"
+                "opening" | "apprentice" | "joint" | "anticipation" | "tracking"
             ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }

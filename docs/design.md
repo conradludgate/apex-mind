@@ -1912,3 +1912,62 @@ GRU, the additional objective produced seven clean finishes in 65 runs
 (up from four), including one A10. Both policies finished nine of 20
 forced runs. Checkpoint crossings fell from 20 to 19 on clean starts.
 These are exploratory results on the previously used seed 370943.
+
+### Visually corrected strategies
+
+A clock alone cannot tell whether the car is early, late or off line.
+System Two can recall a sequence of expected road masks alongside
+the steering prior. Keep one view and the mean signed steering request
+per 100 ms of a training demonstration. The initial mask selects a
+memory, which becomes available after 600 ms. At each 20 ms decision,
+System One compares the current mask with up to nine nearby reference
+views. A penalty for timing differences and a limit on each timing
+adjustment keep progress local. Compare the horizontal road centroids
+row by row against the best match. Smooth the displacement and add a
+steering correction based on the displacement and its rate of change.
+The student supplies pedals and any remaining steering contribution.
+All keys still incur 100 ms of motor delay. The controller receives
+no map name, pose, simulator access or live ghost.
+
+This is a Trackmania-specific feedback rule. The correction gains,
+timing and steering blend are selected in practice. The GRU and
+transformer are held fixed during this search and evaluation. The
+original joint learning checkpoint remains independent.
+
+**Selection.** An exploratory screen used mixed camera views. The
+reproducible search uses 114 central-camera trials and 180 parameter
+trials. The reference laps and ten finalists were chosen manually from
+training data. Replay the finalists on eight independent validation
+seeds each. Prefer more finishes, then lower total finish time. Keep
+the A03 opening and use selected references for A04, A05 and A10.
+The winners finished 8/8, 1/8 and 4/8 respectively. Disabling the
+visual corrections on the same steering sequences yielded zero of
+24 finishes. Those starts were used in selection, so this is a
+diagnostic check.
+
+**Fresh starts.** Compare the step 24 joint driver with the small GRU
+trained for visual prediction and equipped with the selected strategies.
+Use 12 random starts per map (943752), excluding the standard spawn.
+Repeat A03, A04, A05 and A10 with forced left and right steering for
+240 ms at four seconds. Allow 60 seconds per drive.
+
+| Matched outcomes | Joint | Visual tracking |
+| --- | ---: | ---: |
+| Clean finishes | 14/156 | 18/156 |
+| Clean checkpoint crossings | 39 | 53 |
+| Finishes after disturbance | 15/96 | 27/96 |
+| Checkpoint crossings after disturbance | 28 | 49 |
+| Unseen A13–A15 finishes | 0/36 | 0/36 |
+
+A04 improved from six to ten clean finishes, with a best of 5.95 s.
+A10 went from zero to two. A03 fell from eight to six. A05 reached
+the first checkpoint on all 12 starts but never finished. The two
+drivers each passed six checkpoints on the unseen maps. Among starts
+where the respective driver finished cleanly, the joint driver retained
+10 of 28 disturbed finishes and tracking retained 18 of 36. These
+subsets differ between controllers.
+
+The same anticipation GRU without the new strategies finished four
+of 12 clean A04 attempts and none on A05 or A10. The improvement
+is concentrated on familiar starts with a matching visual reference.
+There is no measured gain on unseen maps.

@@ -14,6 +14,7 @@ import distill
 import joint
 import capacity
 import capacity_report
+import tracking
 import feedback
 import continuous
 import continuous_report
@@ -48,6 +49,25 @@ class TrainingTests(unittest.TestCase):
         actual = capacity.visual_loss(head, cache, images, keys)
         np.testing.assert_array_equal(actual[0], upstream)
         np.testing.assert_array_equal(actual[1], grad)
+
+    def test_tracking_uses_aligned_views_and_fractions_of_key_holds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "drive.samples"
+            data = np.zeros((8, 801), np.uint8)
+            data[:2, 0] = 4
+            data[5:, 0] = 8
+            data[5, 1:] = 42
+            data.tofile(path)
+            plan = tracking.plan(path, 1, .1, 3, .07)
+            self.assertEqual(plan["steering"], [-.4, .6])
+            self.assertEqual(plan["reference"]["masks"][1], [42]*800)
+
+    def test_tracking_selection_requires_paired_seeds_and_prefers_more_finishes(self):
+        rows = [dict(track="a04", candidate=k, seed=i, splits=[0, 0, t if i < k else 0])
+                for k, t in [(1, 5900), (2, 6500), (3, 7500)] for i in range(8)]
+        self.assertEqual(tracking.select(rows), {"a04": 3})
+        with self.assertRaises(ValueError):
+            tracking.select(rows[:-1])
 
     def test_capacity_variants_start_with_matching_policy(self):
         rng = np.random.default_rng(449)
