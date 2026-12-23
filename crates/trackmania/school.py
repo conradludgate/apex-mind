@@ -68,17 +68,58 @@ def save(path, data):
     tmp.replace(path)
 
 
+def mixed_jobs(starts):
+    # One clean attempt plus two directions at each of two times.
+    jobs = []
+    for i in range(0, len(starts), 3):
+        clean, left, right = starts[i:i + 3]
+        jobs.extend((clean, left, right))
+        jobs.extend(dict(job, onset=job["onset"] + 10000) for job in (left, right))
+    return jobs
+
+
+def profile(rows):
+    """Finish counts in clean, early left/right, late left/right order."""
+    return [sum(bool(r["splits"][2]) for r in rows[i::5]) for i in range(5)]
+
+
+def consistent(rows):
+    finishes = profile(rows)
+    complete = sum(all(r["splits"][2] for r in rows[i:i + 5])
+                   for i in range(0, len(rows), 5))
+    return min(finishes), complete, sum(finishes)
+
+
+def improves(base, candidate):
+    old, new = profile(base), profile(candidate)
+    return (new[0] >= old[0] and sum(new) >= sum(old)
+            and all(min(new[i::2]) >= min(old[i::2]) for i in (1, 2))
+            and consistent(candidate) > consistent(base))
+
+
 def learn(pool, state):
     number = state["round"] + 1
-    jobs = scenarios(number, 3)
+    guarded = number > 8
+    starts = scenarios(number, 10 if guarded else 3)
+    split = 4 * len(DIRECTIONS)
+    jobs = mixed_jobs(starts[:split]) if guarded else starts
     options = list(candidates(state["weights"], number))
     results = run(pool, options, jobs)
-    winner = max(range(len(options)), key=lambda i: score(results[i]))
-    save(ROOT / f"round-{number}.json", dict(options=options, jobs=jobs, results=results))
+    rank = consistent if guarded else score
+    winner = max(range(len(options)), key=lambda i: rank(results[i]))
+    record = dict(options=options, jobs=jobs, results=results)
+    if guarded and winner:
+        checks = mixed_jobs(starts[split:])
+        validation = run(pool, [options[0], options[winner]], checks)
+        record["validation"] = dict(challenger=winner, jobs=checks, results=validation)
+        if not improves(*validation):
+            winner = 0
+    save(ROOT / f"round-{number}.json", dict(record, winner=winner))
+    counts_for_round = profile if guarded else counts
     state.update(round=number, weights=options[winner])
     save(ROOT / f"checkpoint-{number}.json", state)
     save(ROOT / "state.json", state)
-    print(f"round {number}", dict(finishes=[counts(rows) for rows in results],
+    print(f"round {number}", dict(finishes=[counts_for_round(rows) for rows in results],
                                   winner=winner, weights=state["weights"]), flush=True)
 
 
@@ -98,6 +139,26 @@ def metrics(rows):
                               and report[d]["recovered"] >= .8 * report[d]["eligible"]
                               for i, d in enumerate(("left", "right"), 1)))
     return report
+
+
+def compare(pool, state, seed, count):
+    base = json.loads((ROOT / "checkpoint-8.json").read_text())
+    if base["reference"] != state["reference"]:
+        raise ValueError("round 8 used a different reference")
+    jobs = mixed_jobs(scenarios(seed, count, True))
+    options = [base["weights"]]
+    if state["weights"] != options[0]:
+        options.append(state["weights"])
+    results = run(pool, options, jobs)
+    REPORT.mkdir(parents=True, exist_ok=True)
+    save(REPORT / f"mixed-round-{state['round']}-{seed}-{count}.json",
+         dict(state=state, options=options, jobs=jobs, results=results))
+    for label, rows in zip(("round 8", "practice")[:len(options)], results, strict=True):
+        print(label, profile(rows), "all five", consistent(rows)[1])
+        for timing, indices in (("early", (0, 1, 2)), ("late", (0, 3, 4))):
+            print(timing, metrics([row for i, row in enumerate(rows) if i % 5 in indices]))
+    if len(options) == 1:
+        print("Current weights match round 8.")
 
 
 def evaluate(pool, state, seed, count, late=False):
@@ -126,12 +187,15 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--rounds", type=int)
     mode.add_argument("--test", type=int, help="paired starts per condition")
-    parser.add_argument("--late", action="store_true",
+    timing = parser.add_mutually_exclusive_group()
+    timing.add_argument("--mixed", action="store_true",
+                        help="compare with round 8 on early and late mistakes")
+    timing.add_argument("--late", action="store_true",
                         help="test the current policy with pulses ten seconds later")
     parser.add_argument("--seed", type=int, default=1, help="test panel ID")
     args = parser.parse_args()
-    if args.late and not args.test:
-        parser.error("--late requires --test")
+    if (args.late or args.mixed) and not args.test:
+        parser.error("timing options require --test")
     if (args.rounds or args.test or 0) <= 0 or args.seed < 0:
         parser.error("expected positive count and nonnegative seed")
     ROOT.mkdir(parents=True, exist_ok=True)
@@ -147,7 +211,11 @@ def main():
             round=0, weights=INITIAL, reference=digest)
         if digest != state["reference"]:
             raise ValueError("reference changed")
-        if args.test:
+        if args.mixed:
+            if state["round"] < 8:
+                parser.error("--mixed requires at least eight practice rounds")
+            compare(pool, state, args.seed, args.test)
+        elif args.test:
             evaluate(pool, state, args.seed, args.test, args.late)
         else:
             for _ in range(args.rounds):

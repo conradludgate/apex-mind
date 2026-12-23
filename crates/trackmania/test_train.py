@@ -1074,6 +1074,52 @@ class SchoolTests(unittest.TestCase):
             self.assertEqual(state, dict(round=8, weights=school.INITIAL))
             self.assertTrue((Path(tmp) / "late-round-8-3-2.json").is_file())
 
+    def test_rejects_tradeoffs_and_ties_on_fresh_starts(self):
+        def rows(*counts):
+            return [dict(splits=[0, 0, 25000 if i < count else 0])
+                    for i in range(6) for count in counts]
+
+        base = rows(5, 4, 2, 4, 3)
+        self.assertFalse(school.improves(base, base))
+        self.assertFalse(school.improves(base, rows(4, 6, 6, 6, 6)))
+        self.assertFalse(school.improves(base, rows(6, 3, 6, 6, 6)))
+        self.assertTrue(school.improves(base, rows(5, 4, 3, 4, 3)))
+
+    def test_separate_validation_can_veto_practice_winner(self):
+        finish = dict(splits=[16000, 21000, 26000])
+        missed = dict(splits=[0, 0, 0])
+        state = dict(round=8, weights=school.INITIAL)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(school, "ROOT", Path(tmp)), \
+                patch.object(school, "run") as run, patch("builtins.print"):
+            run.side_effect = [[[missed] * 20, [finish] * 20] + [[missed] * 20] * 3,
+                               [[finish] * 30, [missed] * 30]]
+            school.learn(None, state)
+            self.assertEqual(state, dict(round=9, weights=school.INITIAL))
+            record = json.loads((Path(tmp) / "round-9.json").read_text())
+            self.assertEqual(record["winner"], 0)
+            self.assertEqual(record["validation"]["challenger"], 1)
+            training = {j["seed"] for j in record["jobs"]}
+            validation = {j["seed"] for j in record["validation"]["jobs"]}
+            self.assertEqual(len(training | validation), 10)
+            self.assertEqual(record["jobs"][3]["onset"], record["jobs"][1]["onset"] + 10000)
+
+    def test_mixed_test_reuses_clean_runs_and_keeps_checkpoint(self):
+        state = dict(round=10, reference="test", weights=[0.] * 5)
+        base = dict(round=8, reference="test", weights=school.INITIAL)
+        finish = dict(changes=3, splits=[16000, 21000, 26000])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(school, "ROOT", Path(tmp)), \
+                patch.object(school, "REPORT", Path(tmp)), patch.object(school, "run") as run, \
+                patch("builtins.print"):
+            school.save(Path(tmp) / "checkpoint-8.json", base)
+            run.return_value = [[finish] * 10] * 2
+            school.compare(None, state, 4, 2)
+            self.assertEqual(run.call_args.args[1], [school.INITIAL, state["weights"]])
+            jobs = run.call_args.args[2]
+            self.assertEqual([j["direction"] for j in jobs], [0, 4, 8, 4, 8] * 2)
+            self.assertTrue(all(j["seed"] >> 63 for j in jobs))
+            self.assertFalse((Path(tmp) / "state.json").exists())
+            self.assertTrue((Path(tmp) / "mixed-round-10-4-2.json").exists())
+
     def test_practice_resumes_from_the_winner_and_keeps_it_on_ties(self):
         finish = dict(splits=[16000, 21000, 26000])
         missed = dict(splits=[16000, 21000, 0])

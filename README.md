@@ -882,14 +882,20 @@ python3 crates/trackmania/school.py --test 20 --seed 2
 python3 crates/trackmania/school.py --rounds 4
 python3 crates/trackmania/school.py --test 20 --seed 3
 python3 crates/trackmania/school.py --test 20 --seed 3 --late
+python3 crates/trackmania/school.py --rounds 2
+python3 crates/trackmania/school.py --test 20 --seed 4 --mixed
 target/release/examples/a01 --drive --school a01 --start 6673369883302832487 1
 ```
 
-Each additional round resumes from `local/a01/school/state.json` and
-runs 45 episodes. Testing compares the initial and current weights on
+Practice resumes from `local/a01/school/state.json`. The first eight
+rounds use 45 episodes each. Subsequent rounds use 100 attempts and
+another 60 to validate a challenger when one wins. Use `--mixed` to
+compare the current and eighth checkpoints across both timings with
+a shared clean attempt per start.
+
+The default test compares the initial and current weights on
 matched starts, saves results in `local/evaluation/school` and leaves
 the checkpoint unchanged. After four rounds, subsequent tests include
 the fourth checkpoint too. Use `--late` to probe just the current driver
 with the same starts and later steering mistakes. Choose a fresh test
-seed for a new panel.
-Training and testing stay on A01 regardless of the score.
+seed for a new panel. Training and testing stay on A01 regardless of the score.

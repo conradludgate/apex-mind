@@ -2340,8 +2340,8 @@ reference steering, follows the matched pedal inputs and converts turns
 into keyboard taps. Only rendered frames and the clock enter live
 inference. Simulator poses stay in the renderer.
 
-Each round tests the current weights and two pairs of opposing
-perturbations on three new starts. The five weights control lateral
+Rounds one to eight each test the current weights and two pairs of
+opposing perturbations on three new starts. The five weights control lateral
 correction, heading correction, turn damping, steering timing and
 clearance from the edge. The clearance signal averages left/right road
 coverage over the next 900 ms of the stored drive. Each checkpoint
@@ -2372,7 +2372,7 @@ to 26 finishes in 36 repeated practice attempts. Their individual
 contributions are unknown. Restart learning with both changes and
 reserve fresh panels for scoring.
 
-Each four-round block uses 180 attempts on 12 distinct random starts.
+Each of the first two blocks uses 180 attempts on 12 random starts.
 Each test panel has 20 new starts. Paired columns show successful
 recoveries among starts with a clean finish and changed steering.
 
@@ -2394,7 +2394,45 @@ Late right overrides changed keys on every attempt. Even among the
 
 Keep A02 out. The clean target on one small sample does not establish
 reliability. A total reward can hide a regression in one direction.
-A next experiment should compare candidates on more starts across
-multiple sections and retain the incumbent when the weaker direction
-regresses on a separate practice sample. Reserve new test seeds for
-the final comparison.
+
+#### Checking proposed updates on fresh practice starts
+
+From round nine, try five settings on four new starts each. Each
+start gets one clean attempt and left and right disturbances at
+both timings. Rank by the lowest finish count across these five
+conditions, then the number of starts finished under all five,
+then total finishes. A tie keeps the incumbent. Lap times and
+partial crossings no longer decide which weights to keep.
+
+Test the winning challenger and incumbent on six further practice
+starts. Require a strictly better ranking there, with no drop in
+clean finishes, total finishes or the smaller of the two timing
+counts for either direction. Individual conditions can still regress.
+Record the comparison even when the candidate is rejected. Each
+round gets new seeds, including after a rejection. The mixed test
+compares with round eight on separate matched starts. Late pulses
+are now part of practice. Test durations and onset grids remain
+held out. Training counts all finishes, while paired recovery
+reporting still excludes overrides that changed no keys.
+
+Round nine improved from 18 to 24 finishes in 30 validation attempts.
+The weakest condition rose from one to three finishes out of six.
+Round ten improved from 19 to 22 and the weakest condition rose
+from one to two. Both proposals passed. The two rounds used 320
+attempts in total.
+
+Panel 4 used 20 fresh starts and 100 attempts per checkpoint.
+The final column counts starts that finished in all five conditions.
+
+| Round | Clean | Early left | Early right | Late left | Late right | All five |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 19 | 18 | 13 | 15 | 5 | 1 |
+| 10 | 19 | 17 | 17 | 16 | 4 | 2 |
+
+Round ten passed the provisional early test. On clean finishers it
+recovered from 16/19 effective overrides in each early direction.
+Late recovery was 13/16 left and 4/19 right. Late right remained
+the weakest condition, with 12 first checkpoints, eight second
+checkpoints and four finishes. The default start finished in 25.17 s.
+This small comparison changes practice timing and selection together,
+so it cannot isolate the benefit of validation alone. Stay on A01.
