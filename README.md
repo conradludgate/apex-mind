@@ -916,3 +916,21 @@ The first command after the build collects missing practice and test
 drives. The last command replays the comparison from local results.
 See `local/evaluation/bandit/clusters.svg` for the average views.
 This experiment leaves the active school checkpoint untouched.
+
+## Adding experience features to the A01 scheduler
+
+After the bandit experiment, rebuild the Rust example and run the
+[experience comparison](docs/design.md#experience-embeddings-for-practice).
+The observer needs a separate sample of A01 practice, plus keyboard
+logs from the discovery drives and matched clean controls.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/experience_a01.py --run
+python3 crates/trackmania/experience_a01.py
+```
+
+The final command repeats the fit and comparison from the saved drives.
+See `local/evaluation/bandit/experience/` for the observer weights,
+scheduler traces and mean views in `clusters.svg`, `without-memory.svg`
+and `relative.svg`. The active driver stays unchanged.

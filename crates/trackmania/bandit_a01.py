@@ -87,6 +87,10 @@ def schedule(labels, success, scores, seed, uniform):
 def train(data):
     baseline = data["results"][0]
     labels = scheduler.clusters([row["window"] for row in baseline], 4)
+    return schedule_trials(data, labels)
+
+
+def schedule_trials(data, labels):
     success = np.array([[float(bool(row["splits"][2])) for row in policy]
                         for policy in data["results"]])
     scores = np.array([[school.score([row]) for row in policy] for policy in data["results"]])

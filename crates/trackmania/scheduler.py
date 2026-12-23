@@ -9,6 +9,14 @@ def clusters(windows, k, seed=0):
         raise ValueError("expected multiple observations per window and a valid arm count")
     x = x.reshape(len(x), x.shape[1], -1)
     features = np.column_stack((x.mean(axis=1), x[:, -1] - x[:, 0]))
+    return cluster_features(features, k, seed)
+
+
+def cluster_features(features, k, seed=0):
+    """Project already summarised experiences and return arm IDs."""
+    features = np.array(features, dtype=float, copy=True)
+    if features.ndim != 2 or not 1 <= k <= len(features):
+        raise ValueError("expected one vector per experience and a valid arm count")
     features -= features.mean(axis=0)
     u, s, _ = np.linalg.svd(features, full_matrices=False)
     points = u[:, :8] * s[:8]
@@ -18,7 +26,7 @@ def clusters(windows, k, seed=0):
     best = np.inf
     labels = None
     for _ in range(20):
-        centres = points[rng.choice(len(x), k, replace=False)]
+        centres = points[rng.choice(len(features), k, replace=False)]
         for _ in range(50):
             distances = ((points[:, None] - centres) ** 2).sum(axis=2)
             ids = distances.argmin(axis=1)

@@ -11,6 +11,8 @@ import train
 import school
 import scheduler
 import bandit_a01
+import experience
+import experience_a01
 import direct
 import openings
 import distill
@@ -1036,6 +1038,44 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class ExperienceTests(unittest.TestCase):
+    def test_actions_follow_delay_and_end_before_observation(self):
+        row = dict(views=[[0]] * 5, commands=[5] * 4 + [9] * 21)
+        _, actions = experience_a01.signals(row)
+        np.testing.assert_allclose(actions[:2], 0)
+        np.testing.assert_allclose(actions[2], [1, 0, .8, .2])
+        np.testing.assert_allclose(actions[3], [1, 0, 0, 1])
+        self.assertEqual(experience_a01.window_start(dict(onset=1800, duration=120)), 21)
+
+    def test_prediction_error_uses_previous_forecast_and_no_future(self):
+        frames = np.arange(18, dtype=np.float32)[:, None] / 20
+        actions = np.ones_like(frames)
+        weights = experience.fit([(frames, actions, frames[:, 0])], width=4, steps=3)
+        original = experience.features(weights, frames, actions, 5)
+        frames[13:] = 0
+        actions[13:] = 0
+        changed = experience.features(weights, frames, actions, 5)
+        for key in original:
+            np.testing.assert_array_equal(original[key], changed[key])
+        weights[-1].fill(0)
+        record = experience.features(weights, frames, actions, 5)
+        np.testing.assert_allclose(record["errors"], .05, atol=1e-6)
+        np.testing.assert_allclose(record["value"], 0)
+
+    def test_equal_block_weight_and_flat_features(self):
+        records = [dict(a=[i], b=[i * 100] * 16, c=[0]) for i in range(4)]
+        x = experience.combine(records, ["a", "b", "c"])
+        np.testing.assert_allclose(np.linalg.norm(x[:, 0]), 1.)
+        np.testing.assert_allclose(np.linalg.norm(x[:, 1:-1]), 1.)
+        np.testing.assert_array_equal(x[:, -1], 0.)
+
+    def test_replay_must_match_original(self):
+        row = dict(start=[0, 0], changes=1, splits=[0, 0, 0], window=[[1]] * 8)
+        data = dict(jobs=[dict(onset=1000, duration=100)], results=[[row]])
+        with self.assertRaisesRegex(ValueError, "differs"):
+            experience_a01.encode(data, None, [dict(row, views=[[0]] * 25)])
 
 
 class SchedulerTests(unittest.TestCase):

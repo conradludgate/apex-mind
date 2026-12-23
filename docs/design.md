@@ -2542,3 +2542,86 @@ Neither scheduler improved overall recovery. Keep checkpoint ten
 active. A useful next test would include action history and visual
 prediction errors in the embeddings, then check whether opposite
 mistakes at the same location separate on multiple fresh panels.
+
+#### Experience embeddings for practice
+
+Can a scheduler recognise the same mistake in different places?
+Repeat the pilot with its original 48 discovery attempts, 128 seeds,
+five steering settings and 500 test drives. Verify that re-rendering
+the initial driver reproduces the starts, actual intervention counts,
+visual windows and splits. Keep the steering policy fixed across
+methods. The base System One CNN has a convolution with eight filters,
+a 32-unit dense layer and a four-output projection. Its recurrent
+variant adds a 128-unit GRU with a residual projection. This pilot
+uses the map-specific visual tracker, so train a separate observer
+to supply recurrent features. No System Two planner runs here.
+
+Fit a 32-unit GRU for 100 full-batch Adam updates on 32 separate
+A01 drives from eight other starts. At 10 Hz it receives a pooled
+road mask and the fraction of the preceding 100 ms spent holding
+each key. Reconstruct applied commands after the steering override
+and 100 ms motor delay. Predict the next mask change and future
+discounted return with a four-second time constant. Each checkpoint
+pays 0.12 and a finish pays 1. Mask padding and missing terminal
+transitions. Reset state on each attempt.
+
+Use the original eight-frame windows. Add four blocks to the mean
+and change in the mask. These contain the applied key history
+including 400 ms before the window, the recurrent states, signed
+errors against the preceding visual forecast and successive changes
+in predicted return. Only past and current observations and actions
+enter these features. Centre each block and normalise its total
+variance across examples before the same eight-component PCA and
+four-cluster fit. Reuse the bandit, selection budget and acceptance
+rule. Removing a block only affects clustering. For example, the
+forecast still comes from a recurrent model when memory is omitted.
+
+On discovery windows the visual forecast had mean squared error
+0.0387 versus 0.0717 for repeating the previous mask. Return error
+was 0.00116 versus 0.00953 for predicting zero. For each window find
+its nearest recurrent state sequence from a different start. The
+median gap in disturbance onset was 200 ms, the same as for visual
+features alone. This suggests memory encodes course position.
+
+| Full embedding arm | Early left / right | Late left / right | Initial finishes |
+| --- | ---: | ---: | ---: |
+| 0 | 7 / 5 | 1 / 1 | 7/14 |
+| 1 | 0 / 0 | 3 / 2 | 4/5 |
+| 2 | 5 / 6 | 3 / 4 | 14/18 |
+| 3 | 0 / 1 | 5 / 5 | 6/11 |
+
+Arm 1 isolates mistakes at 14.0–14.8 seconds. Arm 3 concentrates
+around 12.8–13 seconds and includes two overrides that changed no
+keys. Arm 2 mixes both timings. None of these groups consistently
+separates steering direction.
+
+| Selection | Opposite pairs together (of 24) | Paired recovery | Late right finish |
+| --- | ---: | ---: | ---: |
+| Random | — | 59.3% | 24.5% |
+| Visual only | 20 | 58.6% | 25.3% |
+| All five blocks | 21 | 58.6% | 25.2% |
+| Omit visual block | 8 | 59.4% | 24.2% |
+| Omit actions | 22 | 59.0% | 24.8% |
+| Omit memory | 5 | 60.4% | 23.0% |
+| Omit forecast errors | 21 | 58.6% | 25.2% |
+| Omit value changes | 14 | 58.8% | 25.1% |
+| Difference from matched clean attempt | 11 | 59.4% | 24.1% |
+
+The memory omission produced one arm with 19 right disturbances
+and another with 16 left and one right. Its higher overall recovery
+mostly reflects retaining the initial driver 88 times out of 128,
+compared with 69 for random selection. Checkpoint ten alone scored
+62.3%. These comparisons share a single test panel. Treat the
+omissions as exploratory and keep the initial driver.
+
+A second diagnostic used 12 additional clean replays. Subtract
+each clean feature block at the same elapsed time and start before
+normalising. This requires reproducible starts. One group contained
+seven right disturbances, one eight left disturbances and one 30
+mixed cases. The remaining three all forced right for 280 ms at
+12.8 seconds. All three finished cleanly. All five settings failed
+all three disturbed starts. The bandit sampled that group 363 times
+versus 135 under uniform practice across the schedules. More practice
+on a weakness cannot help if every available response fails. A useful
+follow-up is to expand the available actions and measure recovery
+at neighbouring timings on fresh starts.

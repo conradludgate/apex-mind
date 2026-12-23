@@ -215,6 +215,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         let (x, v) = start(&mut job.seed);
         let mut changes = 0;
         let mut views = Vec::new();
+        let mut commands = Vec::new();
         let splits = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -231,6 +232,10 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                         }
                         let keys = driver.keys(ms, pixels, 0);
                         let applied = job.apply(ms, keys);
+                        if school && job.record_views {
+                            // Post-override intentions enter the 100 ms motor queue.
+                            commands.push(applied);
+                        }
                         changes += usize::from(applied != keys);
                         applied
                     },
@@ -247,6 +252,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
             serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":counts});
         if job.record_views {
             result["views"] = serde_json::json!(views);
+            if school {
+                result["commands"] = serde_json::json!(commands);
+            }
         }
         println!("{result}");
     }
