@@ -18,6 +18,8 @@ import tracking
 import correction
 import dagger
 import dagger_report
+import rescue
+import rescue_report
 import feedback
 import continuous
 import continuous_report
@@ -37,6 +39,43 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_rescue_return_excludes_progress_before_control_returns(self):
+        job = dict(onset=2000, duration=200, limit=12300)
+        self.assertEqual(rescue.reward(job, dict(splits=[500, 2300, 0])), 0.)
+        self.assertAlmostEqual(rescue.reward(job, dict(splits=[0, 7300, 12300])), .98)
+        self.assertGreater(rescue.reward(job, dict(splits=[0, 0, 3300])),
+                           rescue.reward(job, dict(splits=[0, 0, 7300])))
+
+    def test_rescue_update_follows_winner_and_limits_drift(self):
+        x = np.zeros(32)
+        noise = np.eye(32)[:2]
+        np.testing.assert_array_equal(x, rescue.update(x, noise, [0., 0.]))
+        for _ in range(20):
+            x = rescue.update(x, noise, [1., -1.])
+        self.assertGreater(x[0], 0.)
+        self.assertAlmostEqual(x[0], -x[1])
+        self.assertAlmostEqual(np.linalg.norm(x), .25)
+
+    def test_rescue_challenges_are_paired_on_a_disjoint_timing_grid(self):
+        jobs = list(rescue_report.cases())
+        for i in range(0, len(jobs), 3):
+            group = jobs[i:i+3]
+            self.assertEqual([j["direction"] for j in group], [0, 4, 8])
+            self.assertTrue(all(dict(j, direction=0) == group[0] for j in group))
+        rng = np.random.default_rng(42)
+        practice_jobs = [rescue.situation(rng, 4) for _ in range(100)]
+        for key in ("seed", "onset", "duration"):
+            self.assertFalse({j[key] for j in jobs} & {j[key] for j in practice_jobs})
+
+    def test_rescue_strong_subset_requires_both_drivers_to_be_affected(self):
+        clean, left, right = [("a04", 1, d) for d in (0, 4, 8)]
+        parent = {clean: dict(splits=[0, 0, 6000]), left: dict(changes=4, decisions=9),
+                  right: dict(changes=5, decisions=9)}
+        child = dict(parent)
+        child[left] = dict(changes=9, decisions=9)
+        groups = rescue_report.subsets({"dagger-memory": parent, "rescue": child})
+        self.assertEqual(groups["shared successes with half changed"], [right])
+
     def test_recurrent_steering_validation_resets_and_ignores_padding(self):
         rng = np.random.default_rng(606)
         weights = [rng.normal(0, .1, shape).astype(np.float32)

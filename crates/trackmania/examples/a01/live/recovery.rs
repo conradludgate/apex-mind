@@ -20,7 +20,11 @@ pub(super) fn intervention(options: &[String]) -> (u8, &[String]) {
 }
 
 pub(super) fn disturb(ms: usize, keys: u8, direction: u8) -> u8 {
-    if direction != 0 && (START..RELEASE).contains(&ms) {
+    override_steering(ms, keys, direction, START, RELEASE)
+}
+
+fn override_steering(ms: usize, keys: u8, direction: u8, start: usize, release: usize) -> u8 {
+    if direction != 0 && (start..release).contains(&ms) {
         keys & 3 | direction
     } else {
         keys
@@ -38,12 +42,14 @@ fn separation(reference: &[[f32; 3]; 3], poses: &[[f32; 3]; 3]) -> [f32; 3] {
 
 pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
-        return Err("usage: a01 --recovery MAP COUNT SEED [--frequency-N | --tracking | --correction | --dagger | --dagger-memory]".into());
+        return Err("usage: a01 --recovery MAP COUNT SEED [--frequency-N | --tracking | --correction | --dagger | --dagger-memory | --rescue]".into());
     };
     let model = match super::model_option(options) {
         (None, []) => "predictive",
         (Some(name), []) if crate::imitation::frequency(name).is_some() => name,
-        (Some(name @ ("tracking" | "correction" | "dagger" | "dagger-memory")), []) => name,
+        (Some(name @ ("tracking" | "correction" | "dagger" | "dagger-memory" | "rescue")), []) => {
+            name
+        }
         _ => return Err("expected a frequency or steering correction model".into()),
     };
     campaign(map).ok_or("invalid map")?;
@@ -54,7 +60,7 @@ pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     // one second with each driver's own clean trajectory and full feedback.
     let paired = matches!(
         model,
-        "tracking" | "correction" | "dagger" | "dagger-memory"
+        "tracking" | "correction" | "dagger" | "dagger-memory" | "rescue"
     );
     let last = if paired { 1 } else { 2 };
     if paired {
@@ -127,9 +133,141 @@ pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct Challenge {
+    seed: u64,
+    onset: usize,
+    duration: usize,
+    direction: u8,
+    limit: usize,
+    delta: Option<[f32; 32]>,
+}
+
+impl Challenge {
+    fn valid(&self) -> bool {
+        let period = super::FRAME_TICKS * TICK_MS;
+        matches!(self.direction, 0 | 4 | 8)
+            && (600..=60000).contains(&self.onset)
+            && (period..=1000).contains(&self.duration)
+            && self.limit <= 60000
+            && self.limit > self.onset + self.duration + DELAY_TICKS * TICK_MS
+            && self.onset.is_multiple_of(period)
+            && self.duration.is_multiple_of(period)
+    }
+
+    fn apply(&self, ms: usize, keys: u8) -> u8 {
+        override_steering(
+            ms,
+            keys,
+            self.direction,
+            self.onset,
+            self.onset + self.duration,
+        )
+    }
+}
+
+// Batch a map's episodes under one renderer. Each driver and physics run
+// starts from scratch. Only the environment knows the intervention schedule.
+pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
+    let [map, mode, jobs] = args else {
+        return Err("usage: a01 --challenge MAP MODE JSON".into());
+    };
+    let (_, train) = campaign(map).ok_or("invalid map")?;
+    if !matches!(mode.as_str(), "dagger" | "dagger-memory" | "rescue") {
+        return Err("invalid challenge driver".into());
+    }
+    let jobs: Vec<Challenge> = serde_json::from_str(jobs)?;
+    for job in &jobs {
+        if !job.valid() || job.delta.is_some() && (!train || mode != "dagger-memory") {
+            return Err("invalid challenge or training split".into());
+        }
+    }
+    let vertices = geometry(&dir.join("..").join(map))?;
+    let render = camera_renderer(&vertices, true, 0.)?;
+    for mut job in jobs {
+        let mut driver = Cnn::load(dir, mode, None, Influence::Embedding(100))?;
+        if let Some(delta) = job.delta {
+            driver.adapt(delta)?;
+        }
+        let (x, v) = start(&mut job.seed);
+        let mut changes = 0;
+        let splits = simulate(
+            dir,
+            &[map, &x.to_string(), &v.to_string()],
+            |actions, states| {
+                run_until(
+                    actions,
+                    states,
+                    &render,
+                    None,
+                    |_, _, _| Ok(()),
+                    |ms, pixels| {
+                        let keys = driver.keys(ms, pixels, 0);
+                        let applied = job.apply(ms, keys);
+                        changes += usize::from(applied != keys);
+                        applied
+                    },
+                    job.limit,
+                )
+            },
+        )?;
+        println!(
+            "{}",
+            serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":driver.counts})
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn case() -> Challenge {
+        Challenge {
+            seed: 1,
+            onset: 1900,
+            duration: 180,
+            direction: 8,
+            limit: 18000,
+            delta: None,
+        }
+    }
+
+    #[test]
+    fn random_override_is_frame_aligned_and_keeps_pedals() {
+        let mut job = case();
+        assert!(job.valid());
+        assert_eq!(job.apply(1880, 7), 7);
+        assert_eq!(job.apply(1900, 7), 11);
+        assert_eq!(job.apply(2060, 7), 11);
+        assert_eq!(job.apply(2080, 7), 7);
+        job.direction = 0;
+        assert_eq!(job.apply(1900, 7), 7);
+        job.direction = 2;
+        assert!(!job.valid());
+        assert!(
+            !Challenge {
+                onset: 1901,
+                ..case()
+            }
+            .valid()
+        );
+        assert!(
+            !Challenge {
+                duration: 0,
+                ..case()
+            }
+            .valid()
+        );
+        assert!(
+            !Challenge {
+                limit: 2180,
+                ..case()
+            }
+            .valid()
+        );
+    }
 
     #[test]
     fn steering_override_preserves_pedals_and_releases_before_feedback() {

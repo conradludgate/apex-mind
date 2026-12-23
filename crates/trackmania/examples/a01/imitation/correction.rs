@@ -67,6 +67,17 @@ impl Network {
         Ok(net)
     }
 
+    pub(super) fn adapt(&mut self, delta: [f32; 32]) -> RenderResult<()> {
+        let weights = self.memory.as_mut().ok_or("missing correction GRU")?;
+        if delta.iter().any(|x| !x.is_finite() || x.abs() > 1.) {
+            return Err("invalid steering update".into());
+        }
+        for (w, d) in weights[3].iter_mut().zip(delta) {
+            *w += d;
+        }
+        Ok(())
+    }
+
     fn forward(&mut self, x: &[f32], view: usize) -> f32 {
         let [w, b, v, c, out] = &self.weights;
         let h = linear::<64>(x, w, b).map(|n| n.max(0.));
@@ -129,7 +140,14 @@ mod tests {
         assert_eq!(net.predict(vec![0.; 653]), first / 2.);
         net.states = [[0.; 32]; 2];
         input.swap(0, 19);
-        assert_eq!(net.predict(input), -first);
+        assert_eq!(net.predict(input.clone()), -first);
+        net.states = [[0.; 32]; 2];
+        let mut delta = [0.; 32];
+        delta[0] = 0.5;
+        net.adapt(delta).unwrap();
+        assert_eq!(net.predict(input), -first * 1.5);
+        delta[0] = f32::NAN;
+        assert!(net.adapt(delta).is_err());
     }
 
     #[test]

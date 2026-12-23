@@ -95,6 +95,7 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "correction"
                 | "dagger"
                 | "dagger-memory"
+                | "rescue"
                 | "small-gru"
                 | "wide-gru"
                 | "rewarded"
@@ -163,7 +164,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -308,7 +309,7 @@ fn start(seed: &mut u64) -> (f32, f32) {
 }
 
 mod recovery;
-pub use recovery::recovery;
+pub use recovery::{challenge, recovery};
 mod practice;
 pub use practice::practice;
 
@@ -458,7 +459,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
@@ -492,7 +493,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let adaptive = name == "adaptive";
     let extra = if adaptive {
         ",messages"
-    } else if matches!(name, "correction" | "dagger" | "dagger-memory") {
+    } else if matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue") {
         ",reference_frames,forecast_frames"
     } else {
         ""
@@ -552,7 +553,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let extra = if adaptive {
             format!(",{}", messages.join(" "))
-        } else if matches!(name, "correction" | "dagger" | "dagger-memory")
+        } else if matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue")
             && let Controller::Reactive(cnn) = &model
         {
             format!(",{},{}", cnn.counts[0], cnn.counts[1])

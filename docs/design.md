@@ -2122,3 +2122,69 @@ All learned drivers ran with forecast feedback and no recalled view
 on every unseen start. Keep the new models opt-in. A next experiment
 could reward progress after an unexpected intervention directly,
 including situations where the tracker also fails.
+
+### Rewarding progress after random steering disturbances
+
+Start from the recurrent DAgger driver. Use an evolution strategy
+to optimise the 32 weights that convert the correction GRU state to
+a steering adjustment. The shared weights affect both mirrored views
+from the first correction onward. Keep all other weights fixed.
+The driver sees the normal visual inputs and delayed plans. It has
+no access to the intervention schedule, position, reward or simulator.
+System One still has a 100 ms motor delay and System Two publishes
+at 50 Hz with 600 ms latency.
+
+Run 12 updates with generator seed 671302. Each update tries 12
+independent perturbations, four per practice map (A04, A05, A10).
+For each, add and subtract the same Gaussian vector with component
+standard deviation 0.04 in two fresh drives with identical starts
+and disturbances. Force left or right while preserving the pedals
+for 120, 200 or 280 ms, starting at a random 200 ms interval from
+1.8 to 4.8 seconds. The environment scores official checkpoints
+(0.2 each) and finishes (1.0) after the first free command can reach
+the game. Discount these values linearly by up to 20% by the end
+of the 18-second practice window. A05 finishes typically take longer,
+so progress there relies heavily on checkpoints.
+
+Weight each standard normal direction by the difference in returns
+and sum. Limit each step to 0.055 and total displacement from the
+original weights to 0.25 in Euclidean norm. Use the last update
+without selecting on the evaluation maps. No teacher labels are
+collected during this experiment.
+
+Evaluate each model on eight fresh starts per map (seed 803941).
+Repeat each clean start with forced left and right steering. Shift
+the onset grid by 100 ms and use 180 and 260 ms pulses. Allow
+36 seconds per drive. These results use a different schedule and
+time limit from the fixed four-second comparison above. The parent
+and updated model can take different lines before a disturbance.
+Count how many 20 ms decisions the override actually changes for
+each, and separately check starts both complete cleanly.
+
+Of 144 practice pairs, 77 produced different returns (25 on A04,
+48 on A05 and four on A10). Replaying the logged paired returns
+reproduced the final steering weights. The table uses the same
+starts for every driver. The last three rows select starts using
+only the recurrent parent and its reward-trained descendant.
+
+| Familiar finishes | DAgger | DAgger + GRU | Reward-trained GRU |
+| --- | ---: | ---: | ---: |
+| Clean / 24 | 10 | 11 | 9 |
+| Disturbed / 48 | 10 | 15 | 12 |
+| At least half the decisions changed for both / 36 | 4 | 9 | 6 |
+| Both finished cleanly / 18 disturbances | 9 | 11 | 10 |
+| Both conditions / 12 disturbances | 4 | 6 | 5 |
+
+Compared with the recurrent parent, training gained one disturbed
+finish on A10 and lost four across A04 and A10. Neither finished
+a disturbed A05 drive. Mean return on fresh disturbed starts fell
+from 0.366 to 0.298, so the training objective also regressed.
+
+On unseen A13–A15, all three drivers finished zero of 72 attempts
+each. The reward-trained driver passed five checkpoints cleanly
+and eight after disturbances, against three and four for its parent.
+DAgger without correction memory passed four and nine respectively.
+This small sample gives no clear evidence of transferable recovery.
+Keep the reward-trained driver opt-in. A more targeted follow-up
+would compare proposals from identical approach trajectories during
+practice and give credit for incremental progress on failed runs.

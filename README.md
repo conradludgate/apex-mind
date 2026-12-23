@@ -829,3 +829,21 @@ Use `--dagger` for the version without correction memory. Run
 `dagger_report.py` without arguments to summarise the saved driving
 and recovery CSVs in `local/evaluation/dagger`. The models live in
 `local/a01/dagger/current` and `local/a01/dagger-memory/current`.
+
+### Reinforce progress after unexpected steering
+
+Start with both DAgger snapshots above. Train the recurrent correction's
+final steering weights using [rewards after random steering disturbances](docs/design.md#rewarding-progress-after-random-steering-disturbances).
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/rescue.py
+python3 crates/trackmania/rescue_report.py --evaluate
+target/release/examples/a01 --drive --rescue a04 --start 754391 3 --watch
+```
+
+The experimental driver and training history live in
+`local/a01/rescue/current`. Run `rescue_report.py` without arguments to
+compare the saved results in `local/evaluation/rescue` while the same
+snapshots are current. Each training invocation starts from the
+recurrent DAgger snapshot.

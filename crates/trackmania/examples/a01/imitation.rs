@@ -400,8 +400,10 @@ impl Cnn {
             "shadow" => "correction",
             other => other,
         };
-        let learned_correction = matches!(name, "correction" | "dagger" | "dagger-memory");
-        let correction_memory = name == "dagger-memory";
+        let learned_correction =
+            matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue");
+        let rescue = name == "rescue";
+        let correction_memory = name == "dagger-memory" || rescue;
         let needs_gru = learned_correction
             || matches!(name, "anticipation" | "tracking")
             || name.ends_with("-gru");
@@ -425,6 +427,7 @@ impl Cnn {
                 | "correction"
                 | "dagger"
                 | "dagger-memory"
+                | "rescue"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -442,6 +445,7 @@ impl Cnn {
                     | "correction"
                     | "dagger"
                     | "dagger-memory"
+                    | "rescue"
             ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
@@ -544,16 +548,20 @@ impl Cnn {
                 return Err("conditioned prediction disagrees with trainer".into());
             }
         }
+        let mut correction = if learned_correction {
+            Some(correction::Network::load(
+                &dir.join("correction.json"),
+                correction_memory,
+            )?)
+        } else {
+            None
+        };
+        if rescue && let Some(net) = &mut correction {
+            net.adapt(serde_json::from_slice(&fs::read(dir.join("rescue.json"))?)?)?;
+        }
         Ok(Self {
             collecting,
-            correction: if learned_correction {
-                Some(correction::Network::load(
-                    &dir.join("correction.json"),
-                    correction_memory,
-                )?)
-            } else {
-                None
-            },
+            correction,
             counts: [0; 2],
             training_pair: None,
             recurrent: [[0.; 128]; 2],
@@ -574,6 +582,13 @@ impl Cnn {
             residual: 0.,
         })
     }
+    pub fn adapt(&mut self, delta: [f32; 32]) -> RenderResult<()> {
+        self.correction
+            .as_mut()
+            .ok_or("missing correction")?
+            .adapt(delta)
+    }
+
     pub fn try_opening(&mut self, path: &Path) -> RenderResult<()> {
         self.opening = Some(opening::Opening::load(path)?);
         Ok(())
