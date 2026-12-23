@@ -381,6 +381,13 @@ pub fn frequency(name: &str) -> Option<usize> {
     }
 }
 
+pub fn progress_mode(name: &str) -> bool {
+    matches!(
+        name,
+        "value-one" | "value-multi" | "sparse-one" | "sparse-multi"
+    )
+}
+
 impl Cnn {
     pub fn load(
         dir: &Path,
@@ -400,10 +407,18 @@ impl Cnn {
             "shadow" => "correction",
             other => other,
         };
+        let progress = progress_mode(name);
+        let readout = if progress {
+            Some(format!("{name}.json"))
+        } else if name == "rescue" {
+            Some("rescue.json".to_owned())
+        } else {
+            None
+        };
+        let name = if progress { "progress" } else { name };
         let learned_correction =
-            matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue");
-        let rescue = name == "rescue";
-        let correction_memory = name == "dagger-memory" || rescue;
+            progress || matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue");
+        let correction_memory = name == "dagger-memory" || readout.is_some();
         let needs_gru = learned_correction
             || matches!(name, "anticipation" | "tracking")
             || name.ends_with("-gru");
@@ -428,6 +443,7 @@ impl Cnn {
                 | "dagger"
                 | "dagger-memory"
                 | "rescue"
+                | "progress"
         ) {
             let root = match name {
                 "opening" | "opening-solo" => "openings",
@@ -446,6 +462,7 @@ impl Cnn {
                     | "dagger"
                     | "dagger-memory"
                     | "rescue"
+                    | "progress"
             ) {
                 opening = Some(opening::Opening::load(&folder.join("model.json"))?);
             }
@@ -556,8 +573,9 @@ impl Cnn {
         } else {
             None
         };
-        if rescue && let Some(net) = &mut correction {
-            net.adapt(serde_json::from_slice(&fs::read(dir.join("rescue.json"))?)?)?;
+        if let Some(file) = readout {
+            let net = correction.as_mut().ok_or("missing steering model")?;
+            net.adapt(serde_json::from_slice(&fs::read(dir.join(file))?)?)?;
         }
         Ok(Self {
             collecting,

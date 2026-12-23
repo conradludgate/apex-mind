@@ -847,3 +847,23 @@ The experimental driver and training history live in
 compare the saved results in `local/evaluation/rescue` while the same
 snapshots are current. Each training invocation starts from the
 recurrent DAgger snapshot.
+
+### Learn a value model from driving experience
+
+Start with the recurrent DAgger checkpoint. The
+[value experiment](docs/design.md#learning-to-recognise-progress-from-experience)
+trains first on A04 and then adds A05 and A10. It compares two
+steering updates at each stage on the same practice drives.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/progress.py
+python3 crates/trackmania/progress_report.py --evaluate
+target/release/examples/a01 --drive --value-one a04 --start 754391 3 --watch
+```
+
+Use `--value-one` or `--value-multi` for the value-guided drivers.
+The matching reward-only controls are `--sparse-one` and `--sparse-multi`.
+The checkpoint in `local/a01/progress/current` holds the value models
+and steering updates. Run `progress_report.py` without arguments to
+summarise the saved runs in `local/evaluation/progress`.

@@ -2188,3 +2188,126 @@ This small sample gives no clear evidence of transferable recovery.
 Keep the reward-trained driver opt-in. A more targeted follow-up
 would compare proposals from identical approach trajectories during
 practice and give credit for incremental progress on failed runs.
+
+### Learning to recognise progress from experience
+
+Sparse praise can teach an agent that certain observations tend to
+precede good outcomes. The game-independent value model in
+`crates/trackmania/value.py` accepts sequences of timestamped observation
+vectors and scalar feedback events. It learns the expected sum of future
+feedback, with each reward discounted by exp(−delay / τ). Observations
+at or after an event receive no credit for that event. This is learned
+anticipation of an external reward. Discovering new goals or developing
+intrinsic motivation remains a separate problem.
+
+The Trackmania adapter samples a pooled 20 × 10 road mask every 100 ms
+and appends the change since the previous sample. Neither the map ID,
+timestamp, intervention, simulator state nor checkpoint counters enter
+the network. The adapter supplies the existing checkpoint and finish
+rewards of 0.2 and 1.0 for training. A 64-unit ReLU layer predicts a
+scalar return with τ = 4 seconds. The 18-second practice cutoff counts
+as terminal, so later rewards cannot be learned from those episodes.
+
+#### One map before three
+
+Start the value models from scratch on 128 A04 episodes. The underlying
+driver is the existing recurrent DAgger checkpoint with prior experience
+on all three practice maps. A04 gives frequent positive feedback. Add
+64 episodes each from A05 and A10, retaining all A04 episodes and
+continuing from the first stage's value weights. Train 20 epochs per
+stage with a fresh Adam optimiser. A04 supplies half the second-stage
+episodes. This tests a curriculum for value learning and steering
+adaptation. It does not train the entire driver from scratch or compare
+with a simultaneous three-map start.
+
+For each random start and steering disturbance, collect two drives
+with opposite perturbations of the parent's 32 steering output weights.
+Use the same exploration data for the control and value-guided arms.
+Keep both members of a pair in the same fold across both stages.
+Train a separate value model on each half and use it to score the
+other half. This prevents a critic from grading a drive it memorised.
+
+The reward-only control scores actual discounted feedback beginning
+at the first observation after control returns. The other arm averages
+that score with four estimates of the same return. Each estimate counts
+rewards up to a cutoff and adds the discounted value of the observation
+there. Use cutoffs of 0.5, 1, 1.5 and 2 seconds and zero continuation
+after termination. This gives a learning signal even for pairs with
+identical sparse outcomes. A value prediction can also introduce error.
+
+Weight each perturbation direction by the difference in the two scores,
+sum and take a step of length 0.08 for each arm. Stage two adds a second
+step using the combined data. This is an offline update from fixed
+parent trajectories. No model sees a practice reward or queries the
+simulator while driving. The critic influences steering through the
+learned weights. System One and System Two retain their 100 ms and
+600 ms delays.
+
+| Training stage | Pairs | Different sparse scores | Different blended scores | Held-out value MSE | Training mean predictor MSE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A04 | 64 | 42 | 64 | 0.01890 | 0.07039 |
+| A04, A05, A10 | 128 | 75 | 128 | 0.01011 | 0.03364 |
+
+The table counts paired differences above 0.000001. Each row measures
+error on its own mix of observations. Use identical parent trajectories
+to compare prediction quality between stages.
+
+#### Driving and prediction checks
+
+Use eight fresh starts per map (seed 306229). Repeat each start with
+left and right overrides of 180 or 260 ms at random times on the
+held-out grid. Allow 36 seconds per attempt. Count a strong disturbance
+only if it changes at least half of the intended steering decisions
+for every driver. Shared successes are starts all five finish cleanly.
+The parent is recurrent DAgger. Each sparse column uses the same data
+and steering step size as the adjacent value column.
+
+| Finishes on A04, A05 and A10 | Parent | Sparse, one | Value, one | Sparse, three | Value, three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Clean / 24 | 10 | 8 | 10 | 11 | 9 |
+| Disturbed / 48 | 11 | 13 | 15 | 13 | 10 |
+| Strong disturbances / 31 | 5 | 7 | 7 | 6 | 3 |
+| Disturbed on shared successes / 16 | 11 | 11 | 12 | 12 | 9 |
+| Strong on shared successes / 9 | 5 | 5 | 5 | 5 | 3 |
+
+A04-only value guidance gained three disturbed finishes and lost one
+against its control. Its advantage disappeared on stronger disturbances.
+The three-map value update gained one and lost four against its control.
+On A04, all five finished every clean start, but the value-guided
+driver dropped from 12 disturbed finishes to nine when the curriculum
+expanded. The strong shared subset covers A04 alone and is too small
+to establish a general recovery advantage.
+
+| A13–A15 | Parent | Sparse, one | Value, one | Sparse, three | Value, three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Checkpoints in 24 clean drives | 3 | 2 | 4 | 6 | 4 |
+| Checkpoints in 48 disturbed drives | 8 | 5 | 6 | 10 | 9 |
+| Checkpoints in 26 strong disturbances | 5 | 3 | 4 | 6 | 4 |
+| Finishes / 72 | 0 | 0 | 0 | 0 | 0 |
+
+All but one crossing occurred on A13. Value guidance after three maps
+reached one A14 checkpoint under disturbance. There were no A15
+crossings. No driver demonstrated reliable transfer to unseen maps.
+
+Replay the parent trajectories with observation logging and check
+that starts and official splits agree. Average the two critics at
+each stage and score their predictions over the full 36-second window.
+A short 18-second check missed every unseen reward. Also score the
+subset of observations with positive future return, since long
+unsuccessful drives favour a predictor that always outputs zero.
+
+| Return MSE | Zero prediction | A04 only | Three maps |
+| --- | ---: | ---: | ---: |
+| Familiar, 19,852 observations | 0.02120 | 0.07575 | 0.00716 |
+| Familiar before feedback, 3,416 | 0.12319 | 0.05377 | 0.02159 |
+| Unseen, 25,920 observations | 0.00034 | 0.05031 | 0.00548 |
+| Unseen before feedback, 2,970 | 0.00296 | 0.16100 | 0.01483 |
+
+Adding maps improved prediction accuracy, but the zero predictor still
+won on unseen maps even before feedback. At the first observation
+after release the held-out critic correctly ranked the better practice
+drive in 23 of 42 unequal pairs on A04 and 43 of 75 across three maps.
+Lower prediction error alone did not reliably identify better steering.
+Keep both policies experimental. A useful next comparison would keep
+the approach identical until release, then train on the relative
+outcomes of different actions from that shared situation.

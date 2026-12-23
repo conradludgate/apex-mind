@@ -20,6 +20,9 @@ import dagger
 import dagger_report
 import rescue
 import rescue_report
+import progress
+import progress_report
+import value
 import feedback
 import continuous
 import continuous_report
@@ -39,6 +42,58 @@ import manoeuvres as moves
 
 
 class TrainingTests(unittest.TestCase):
+    def test_value_future_only_and_bootstrap_boundaries(self):
+        ep = value.Episode(np.arange(4)*10, np.zeros((4, 2)), [(10, .5), (30, 1.)])
+        y = ep.returns(10)
+        np.testing.assert_allclose(y, [.5*np.exp(-1) + np.exp(-3), np.exp(-2), np.exp(-1), 0])
+        # A perfect critic gives the same return at every cutoff.
+        np.testing.assert_allclose(ep.bootstrap(0, [1, 2, 3, 4], 10, y), y[0])
+        pred = np.array([1., .2, .6, 0.])
+        np.testing.assert_allclose(ep.bootstrap(0, [1, 2, 4], 10, pred),
+                                   [.7*np.exp(-1), .5*np.exp(-1) + .6*np.exp(-2), y[0]],
+                                   atol=1e-7)
+        with self.assertRaises(ValueError):
+            ep.returns(0)
+        with self.assertRaises(ValueError):
+            value.Episode(np.array([10, 10]), np.ones((2, 2)), [])
+
+    def test_value_learns_from_abstract_observations(self):
+        # No images, actions, map identifiers or simulator.
+        x = np.eye(2, dtype=np.float32)
+        success = value.Episode(np.array([0]), x[:1], [(1, 1.)])
+        failure = value.Episode(np.array([0]), x[1:], [])
+        model = value.Value(2, 44)
+        model.fit([success, failure]*128, 10, epochs=180)
+        np.testing.assert_allclose(model.predict(x), [np.exp(-.1), 0], atol=.03)
+
+    def test_value_fold_keeps_pairs_together_and_test_seeds_separate(self):
+        cases = list(progress_report.cases())
+        for i, count in enumerate((64, 32, 32)):
+            jobs = progress.schedule(i, count)
+            for j in range(0, len(jobs), 2):
+                self.assertEqual(progress.fold(j), progress.fold(j+1))
+                self.assertEqual(jobs[j]["seed"], jobs[j+1]["seed"])
+                np.testing.assert_array_equal(jobs[j]["delta"], -np.array(jobs[j+1]["delta"]))
+            for key in ("seed", "onset", "duration"):
+                self.assertFalse({j[key] for j in jobs} & {j[key] for j in cases})
+
+    def test_progress_features_are_causal(self):
+        row = dict(views=[[32]*200, [16]*200, [64]*200], splits=[110, 0, 0])
+        ep = progress.episode(row)
+        np.testing.assert_array_equal(ep.observations[:, 200], [0, -.25, .75])
+        changed = progress.episode(dict(row, views=row["views"][:2], splits=[0, 0, 0]))
+        np.testing.assert_array_equal(changed.observations, ep.observations[:2])
+        self.assertEqual(ep.events, [(110, .2)])
+
+    def test_progress_recovery_uses_the_same_starts_for_every_driver(self):
+        clean, left, right = [("a04", 1, d) for d in (0, 4, 8)]
+        groups = {m: {clean: dict(splits=[0, 0, 6000]), left: dict(changes=5, decisions=9),
+                      right: dict(changes=5, decisions=9)} for m in progress_report.MODES}
+        groups["value-multi"][right]["changes"] = 4
+        self.assertEqual(progress_report.subsets(groups)["both"], [left])
+        groups["sparse-one"][clean]["splits"][2] = 0
+        self.assertEqual(progress_report.subsets(groups)["both"], [])
+
     def test_rescue_return_excludes_progress_before_control_returns(self):
         job = dict(onset=2000, duration=200, limit=12300)
         self.assertEqual(rescue.reward(job, dict(splits=[500, 2300, 0])), 0.)

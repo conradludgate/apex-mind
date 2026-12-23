@@ -53,14 +53,17 @@ def run(modes=MODES):
 
 
 def read(tracks):
-    jobs = list(cases())
+    snapshots = {mode: (train.ROOT / mode / "current").resolve(strict=True).name for mode in MODES}
+    return read_matched(OUTPUT, tracks, list(cases()), snapshots)
+
+
+def read_matched(output, tracks, jobs, snapshots):
     starts = {}
     datasets = {}
-    for mode in MODES:
+    for mode, snapshot in snapshots.items():
         data = {}
-        snapshot = (train.ROOT / mode / "current").resolve(strict=True).name
         for track in tracks:
-            record = json.loads((OUTPUT / f"{track}-{mode}.json").read_text())
+            record = json.loads((output / f"{track}-{mode}.json").read_text())
             if record["jobs"] != jobs or record["snapshot"] != snapshot:
                 raise ValueError("schedule or checkpoint mismatch")
             for job, row in zip(jobs, record["results"], strict=True):

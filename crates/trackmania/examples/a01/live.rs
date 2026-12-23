@@ -104,7 +104,8 @@ fn model_option(args: &[String]) -> (Option<&str>, &[String]) {
                 | "plan-only"
                 | "adaptive"
                 | "influence"
-        ) || vocabulary_size(name).is_some()
+        ) || super::imitation::progress_mode(name)
+            || vocabulary_size(name).is_some()
             || super::imitation::frequency(name).is_some())
     {
         return (Some(name), rest);
@@ -164,7 +165,7 @@ pub fn drive(dir: &Path, args: &[String]) -> RenderResult<()> {
         [arg] if arg == "--record" || watch => true,
         _ => {
             return Err(
-                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
+                "usage: a01 --drive [--cnn | --tmx | --multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [MAP] [--request MS GOAL] [--start SEED TRIAL] [--record | --watch]"
                     .into(),
             );
         }
@@ -459,7 +460,7 @@ pub fn trial(dir: &Path, args: &[String]) -> RenderResult<()> {
 pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
         return Err(
-            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
+            "usage: a01 --evaluate MAP COUNT SEED [--multi | --pool | --intent | --learned | --vocabulary | --vocab-N | --system-two | --transformer | --selective | --influence METHOD PERCENT | --adaptive | --direct [--collect] | --student | --predictive | --frequency-N | --continuous | --rewarded | --opening | --opening-solo | --distilled | --apprentice | --joint | --small | --wide | --anticipation | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi | --small-gru | --wide-gru | --finish-only | --plan-only | --control] [--request MS GOAL] [--chase | --low | --high] [--force-left|--force-right]"
                 .into(),
         );
     };
@@ -491,9 +492,11 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
     let vertices = geometry(&dir.join("..").join(map))?;
     let render = super::camera_renderer(&vertices, camera != "chase", pitch)?;
     let adaptive = name == "adaptive";
+    let counted = super::imitation::progress_mode(name)
+        || matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue");
     let extra = if adaptive {
         ",messages"
-    } else if matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue") {
+    } else if counted {
         ",reference_frames,forecast_frames"
     } else {
         ""
@@ -553,9 +556,7 @@ pub fn evaluate(dir: &Path, args: &[String]) -> RenderResult<()> {
         };
         let extra = if adaptive {
             format!(",{}", messages.join(" "))
-        } else if matches!(name, "correction" | "dagger" | "dagger-memory" | "rescue")
-            && let Controller::Reactive(cnn) = &model
-        {
+        } else if counted && let Controller::Reactive(cnn) = &model {
             format!(",{},{}", cnn.counts[0], cnn.counts[1])
         } else {
             String::new()

@@ -42,11 +42,16 @@ fn separation(reference: &[[f32; 3]; 3], poses: &[[f32; 3]; 3]) -> [f32; 3] {
 
 pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     let [map, count, seed, options @ ..] = args else {
-        return Err("usage: a01 --recovery MAP COUNT SEED [--frequency-N | --tracking | --correction | --dagger | --dagger-memory | --rescue]".into());
+        return Err("usage: a01 --recovery MAP COUNT SEED [--frequency-N | --tracking | --correction | --dagger | --dagger-memory | --rescue | --value-one | --value-multi | --sparse-one | --sparse-multi]".into());
     };
     let model = match super::model_option(options) {
         (None, []) => "predictive",
-        (Some(name), []) if crate::imitation::frequency(name).is_some() => name,
+        (Some(name), [])
+            if crate::imitation::frequency(name).is_some()
+                || crate::imitation::progress_mode(name) =>
+        {
+            name
+        }
         (Some(name @ ("tracking" | "correction" | "dagger" | "dagger-memory" | "rescue")), []) => {
             name
         }
@@ -58,10 +63,11 @@ pub fn recovery(dir: &Path, args: &[String]) -> RenderResult<()> {
     let render = camera_renderer(&vertices, true, 0.)?;
     // A04 finishes before the two-second probe. Compare positions after
     // one second with each driver's own clean trajectory and full feedback.
-    let paired = matches!(
-        model,
-        "tracking" | "correction" | "dagger" | "dagger-memory" | "rescue"
-    );
+    let paired = crate::imitation::progress_mode(model)
+        || matches!(
+            model,
+            "tracking" | "correction" | "dagger" | "dagger-memory" | "rescue"
+        );
     let last = if paired { 1 } else { 2 };
     if paired {
         println!("map,trial,lateral_m,forward_mps,steering,initial_m,distance_1s_m,overrides");
@@ -141,6 +147,8 @@ struct Challenge {
     direction: u8,
     limit: usize,
     delta: Option<[f32; 32]>,
+    #[serde(default)]
+    record_views: bool,
 }
 
 impl Challenge {
@@ -173,12 +181,17 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         return Err("usage: a01 --challenge MAP MODE JSON".into());
     };
     let (_, train) = campaign(map).ok_or("invalid map")?;
-    if !matches!(mode.as_str(), "dagger" | "dagger-memory" | "rescue") {
+    if !crate::imitation::progress_mode(mode)
+        && !matches!(mode.as_str(), "dagger" | "dagger-memory" | "rescue")
+    {
         return Err("invalid challenge driver".into());
     }
     let jobs: Vec<Challenge> = serde_json::from_str(jobs)?;
     for job in &jobs {
-        if !job.valid() || job.delta.is_some() && (!train || mode != "dagger-memory") {
+        if !job.valid()
+            || (job.record_views && mode != "dagger-memory")
+            || job.delta.is_some() && (!train || mode != "dagger-memory")
+        {
             return Err("invalid challenge or training split".into());
         }
     }
@@ -191,6 +204,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
         }
         let (x, v) = start(&mut job.seed);
         let mut changes = 0;
+        let mut views = Vec::new();
         let splits = simulate(
             dir,
             &[map, &x.to_string(), &v.to_string()],
@@ -202,6 +216,9 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                     None,
                     |_, _, _| Ok(()),
                     |ms, pixels| {
+                        if job.record_views && ms.is_multiple_of(100) {
+                            views.push(pooled(&super::image(pixels)));
+                        }
                         let keys = driver.keys(ms, pixels, 0);
                         let applied = job.apply(ms, keys);
                         changes += usize::from(applied != keys);
@@ -211,17 +228,45 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                 )
             },
         )?;
-        println!(
-            "{}",
-            serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":driver.counts})
-        );
+        let mut result = serde_json::json!({"start":[x,v],"splits":splits,"changes":changes,"frames":driver.counts});
+        if job.record_views {
+            result["views"] = serde_json::json!(views);
+        }
+        println!("{result}");
     }
     Ok(())
+}
+
+// Preserve the 0..64 mask scale while pooling 2x2 cells.
+fn pooled(mask: &[u8; 800]) -> Vec<u16> {
+    let mut view = vec![0; 200];
+    for (i, &v) in mask.iter().enumerate() {
+        view[i / 80 * 20 + (i % 40) / 2] += u16::from(v);
+    }
+    for v in &mut view {
+        *v = (*v + 2) / 4;
+    }
+    view
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pooled_views_keep_spatial_order_and_mask_scale() {
+        let mut mask = [0; 800];
+        mask[0] = 64;
+        mask[1] = 64;
+        mask[40] = 64;
+        mask[41] = 64;
+        mask[799] = 32;
+        let view = pooled(&mask);
+        assert_eq!(view.len(), 200);
+        assert_eq!(view[0], 64);
+        assert_eq!(view[199], 8);
+        assert!(view[1..199].iter().all(|v| *v == 0));
+    }
 
     fn case() -> Challenge {
         Challenge {
@@ -231,6 +276,7 @@ mod tests {
             direction: 8,
             limit: 18000,
             delta: None,
+            record_views: false,
         }
     }
 
