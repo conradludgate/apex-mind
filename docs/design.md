@@ -2436,3 +2436,109 @@ the weakest condition, with 12 first checkpoints, eight second
 checkpoints and four finishes. The default start finished in 25.17 s.
 This small comparison changes practice timing and selection together,
 so it cannot isolate the benefit of validation alone. Stay on A01.
+
+### Scheduling practice by experience
+
+A practice scheduler chooses experiences to revisit. The driver
+still chooses actions. An arm is a group of similar observation
+sequences. Its ID has no fixed meaning within or across games.
+The scheduler accepts observations, success estimates and learning
+feedback. Only the adapter knows how to reproduce situations and
+measure success. No simulator state enters the scheduler.
+
+The long-term design uses representations learned from observation
+history, recent actions, System Two memory and prediction errors.
+As the representation changes we could split or merge arms and
+revisit forgotten skills. Estimate the value of a practice decision
+from local improvement, transfer to other arms, forgetting and
+practice cost. Discount old evidence as the agent learns. A skill
+that is difficult but currently impossible should lose priority
+when attempts repeatedly produce no improvement. Longer-term effects
+such as one skill unlocking another may require a sequential model.
+
+#### A01 pilot
+
+Hold the controller family fixed. Start with checkpoint ten and its
+four round-eleven perturbations. Run all five on 12 new starts under
+four disturbances each, giving 240 measured practice outcomes.
+Cache this table so each scheduling decision can reveal the result
+of trying each setting on the selected example. This supports many
+matched scheduling trials at a fixed simulation cost. It cannot
+estimate the effect of training an unrestricted neural policy.
+
+For the initial driver, log eight 20 × 10 pooled asphalt masks 100 ms
+apart beginning on the first sample after the last forced action has
+cleared the motor delay. Concatenate the mean mask and last minus
+first mask. Fit eight principal components and four k-means clusters
+with 20 initialisations on the 48 windows. We chose the cluster count.
+There are no direction, time, reward or map labels in the clustering.
+The groups stay fixed throughout each schedule.
+
+Use the first eight starts (32 examples) for selection. Reserve the
+last four starts (16 examples) as feedback for the scheduler. Both
+sets are practice data. Each run draws 12 different examples. Random
+practice samples uniformly from the remaining examples. The bandit
+samples a linear reward model with one coefficient per arm and a
+shared coefficient for the fraction of remaining examples in that
+arm the initial driver failed. Give difficulty a weak positive prior
+of 0.1. Use unit prior precision, Thompson sampling with noise scale
+0.1 and a discount of 0.9 on accumulated evidence. Draw uniformly
+within the selected arm.
+
+After every draw, propose the controller with highest summed
+checkpoint and finish score over examples selected so far. Reward
+the bandit with the change in finish rate from the previous proposal
+on the feedback set, averaging overall and same-arm changes equally.
+Use overall change alone for arms missing from feedback. Negative
+changes penalise forgetting and every pull has the same nominal cost.
+At the end keep the proposal only if it beats the initial driver on
+feedback finishes. This simpler acceptance rule replaces the five
+condition check for this offline comparison because the practice
+table contains only disturbances. Both schedulers use the same rule.
+The feedback set is reused and can itself be overfit.
+
+#### What the clusters captured
+
+| Arm | Early L/R | Late L/R | Initial finishes | Random draws | Bandit draws |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7/5 | 1/0 | 7/13 | 338 | 405 |
+| 1 | 5/5 | 3/2 | 12/15 | 536 | 346 |
+| 2 | 0/1 | 4/5 | 7/10 | 282 | 389 |
+| 3 | 0/1 | 4/5 | 5/10 | 380 | 396 |
+
+Across 24 matched left/right pairs, 20 shared a cluster. Arms 0 and
+1 mostly represented early views with visible road concentrated on
+opposite sides of the lower image. Arm 2 had a diffuse average mask.
+Arm 3 contained nine late disturbances around 12.6–13 seconds.
+Two overrides in arm 3 changed no keys. These are visual groupings.
+There is little evidence here for distinct left and right recovery
+skills. Cluster numbering can permute across numerical libraries.
+
+Use 128 scheduler seeds per method and a separate test panel (seed 5)
+with 20 new starts, one clean drive and four disturbances apiece.
+All five settings run the same panel, giving 500 test drives.
+Average their results according to the settings chosen by each
+scheduler. Repeated draws from the same table measure scheduling
+variability. They do not create 128 independent test panels.
+
+| Selection | Clean finish | Disturbed finish | Paired recovery | Late right finish |
+| --- | ---: | ---: | ---: | ---: |
+| Checkpoint 10 | 80.0% | 61.3% | 62.3% | 20.0% |
+| Random | 77.7% | 60.1% | 59.3% | 24.5% |
+| Bandit | 77.3% | 59.9% | 58.6% | 25.3% |
+
+Paired recovery divides total recovered attempts by total effective
+overrides with a matching clean finish, pooled across schedules.
+Late right finish counts all late right attempts. Both methods
+averaged 1.03 out of 20 starts finished under all five conditions.
+Before the feedback check, paired recovery was 57.1% for random
+selection and 56.8% for the bandit.
+
+The bandit spent fewer draws on arm 1 and more on arms 0 and 2.
+It chose the second perturbation 66 times after validation compared
+with 55 for random practice. That setting gained two late right
+finishes relative to checkpoint ten but lost five early left finishes.
+Neither scheduler improved overall recovery. Keep checkpoint ten
+active. A useful next test would include action history and visual
+prediction errors in the embeddings, then check whether opposite
+mistakes at the same location separate on multiple fresh panels.

@@ -899,3 +899,20 @@ the checkpoint unchanged. After four rounds, subsequent tests include
 the fourth checkpoint too. Use `--late` to probe just the current driver
 with the same starts and later steering mistakes. Choose a fresh test
 seed for a new panel. Training and testing stay on A01 regardless of the score.
+
+## Scheduling A01 practice
+
+The [bandit experiment](docs/design.md#scheduling-practice-by-experience)
+requires the A01 reference and round ten checkpoint from the sequence
+above. Rebuild the example to enable observation logging for this driver.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/bandit_a01.py --run
+python3 crates/trackmania/bandit_a01.py
+```
+
+The first command after the build collects missing practice and test
+drives. The last command replays the comparison from local results.
+See `local/evaluation/bandit/clusters.svg` for the average views.
+This experiment leaves the active school checkpoint untouched.

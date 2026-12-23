@@ -9,6 +9,8 @@ import numpy as np
 
 import train
 import school
+import scheduler
+import bandit_a01
 import direct
 import openings
 import distill
@@ -1034,6 +1036,49 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class SchedulerTests(unittest.TestCase):
+    def test_clusters_use_motion_even_with_identical_average_observations(self):
+        windows = np.array([[[1, 2], [2, 1]], [[2, 1], [1, 2]]] * 4)
+        labels = scheduler.clusters(windows, 2)
+        self.assertNotEqual(labels[0], labels[1])
+        np.testing.assert_array_equal(labels, np.tile(labels[:2], 4))
+        with self.assertRaises(ValueError):
+            scheduler.clusters(np.ones_like(windows), 2)
+
+    def test_selection_without_replacement_and_discounted_gain(self):
+        for uniform in (False, True):
+            agent = scheduler.Scheduler([0, 1, 1], [0, 1, 1], seed=13, discount=.5)
+            selected = []
+            for gain in (1., 0., 0.):
+                selected.append(agent.select(uniform))
+                if not uniform:
+                    agent.update(gain)
+            self.assertEqual(sorted(selected), [0, 1, 2])
+            if not uniform:
+                self.assertEqual(agent.target[agent.labels[selected[0]]], .25)
+            with self.assertRaises(ValueError):
+                agent.select(uniform)
+
+    def test_simulation_reads_only_sampled_challenger_scores_and_uses_probe_veto(self):
+        labels = np.arange(48) % 4
+        success = np.ones((2, 48))
+        scores = np.zeros_like(success)
+        scores[1] = 1.
+        for uniform in (True, False):
+            result = bandit_a01.schedule(labels, success, scores, 42, uniform)
+            self.assertEqual(result["proposal"], 1)
+            self.assertEqual(result["accepted"], 0)
+            visited = {i for i, _, _ in result["history"]}
+            self.assertEqual(len(visited), 12)
+            self.assertTrue(visited <= set(range(32)))
+            altered = scores.copy()
+            altered[1, list(set(range(48)) - visited)] = -10
+            self.assertEqual(result, bandit_a01.schedule(labels, success, altered, 42, uniform))
+            better = success.copy()
+            better[0, 32:] = 0.
+            self.assertEqual(bandit_a01.schedule(labels, better, scores, 42, uniform)["accepted"], 1)
 
 
 class SchoolTests(unittest.TestCase):

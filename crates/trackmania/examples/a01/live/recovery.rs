@@ -193,7 +193,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
     for job in &jobs {
         if !job.valid()
             || school != job.guide.is_some()
-            || (job.record_views && mode != "dagger-memory")
+            || (job.record_views && !school && mode != "dagger-memory")
             || job.delta.is_some() && (!train || mode != "dagger-memory")
         {
             return Err("invalid challenge or training split".into());
