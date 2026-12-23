@@ -1,6 +1,8 @@
 """End-to-end RGB training with one spatial encoder shared by both systems."""
 import argparse
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import fcntl
 import json
 
@@ -55,40 +57,73 @@ def export(params, planner, name="shared"):
                     world=planner.export(), shared=cnn)
 
 
-def restore():
-    path = ROOT / "state.npz"
+@dataclass(frozen=True)
+class Encoder:
+    name: str
+    planes: int
+    initialize: Callable
+    encode: Callable
+    backward: Callable
+    export: Callable
+    expand: Callable | None = None
+    ablate: Callable | None = None
+
+    @property
+    def root(self):
+        return ROOT.parent / self.name if self.planes > 1 else ROOT
+
+    @property
+    def report(self):
+        return REPORT.parent / self.name
+
+
+PACKED = Encoder("shared", 1, initialize, encode, backward, export)
+
+
+def restore(encoder=PACKED):
+    path = encoder.root / "state.npz"
     if path.exists():
         state, origin, model = motivation.restore(path)
         with np.load(path) as data:
             return state, origin, model, int(data["start"]), world.World(data["episodes"])
-    return initial()
+    return initial(encoder)
 
 
-def initial():
+def initial(encoder=PACKED):
     if not (world.ROOT / "state.npz").exists():
         raise FileNotFoundError("missing saved world learner")
     state, origin, model, _, planner = world.restore()
     step, params, moments, _, _ = state
-    cnn = initialize()
+    if encoder.expand:
+        encoder.expand(params, moments)
+    cnn = encoder.initialize()
     params.extend(cnn)
     for group in moments:
         group.extend(np.zeros_like(p) for p in cnn)
     return state, origin, model, step, planner
 
 
-def learn(state, origin, progress, planner, number, start, jobs, rows):
+def learn(state, origin, progress, planner, number, start, jobs, rows, encoder=PACKED):
+    # The base actor always has 12 motor, 10 planner and one trust tensor.
+    trunk = slice(23, None)
+    actor_params = slice(None, 23)
     _, params, moments, critic, memory = state
     if any(a["start"] != b["start"] for a, b in zip(rows[::2], rows[1::2], strict=True)):
         raise ValueError("unpaired practice")
     for row in rows:
         rgb = np.frombuffer(bytes.fromhex(row.pop("rgb")), np.uint8).reshape(-1, 2400)
         actual = np.asarray(row["masks"], np.uint8).reshape(-1, 800)
-        expected = quantize(encode(params[-4:], rgb)[0])
+        expected = quantize(encoder.encode(params[trunk], rgb)[0])
+        if encoder.planes > 1:
+            row["planner_input"] = expected
+            expected = np.floor(expected.mean(1) + .5).reshape(-1, 800)
         if actual.shape != expected.shape or np.max(np.abs(actual.astype(int)-expected)) > 1:
             raise ValueError("RGB feature mismatch")
         row["policy_input"] = rgb
     motivation.feedback(rows, progress, number-origin, supervised=False)
-    new = [planner.observe(params[12:-5], row) for row in rows]
+    new = [planner.observe(params[12:22], row) for row in rows]
+    for row in rows:
+        row.pop("planner_input", None)
     before = [p.copy() for p in params]
     norms = []
 
@@ -96,22 +131,24 @@ def learn(state, origin, progress, planner, number, start, jobs, rows):
         weight = .05 / len(jobs)
         if inputs.shape[1] == 800:
             # Pre-RGB success replay has feature frames only.
-            result = motivation.sequence(weights[:-4], inputs, error, weight, planner)
-            return result if error is None else result + [np.zeros_like(p) for p in weights[-4:]]
-        features, cache = encode(weights[-4:], inputs)
-        result = motivation.sequence(weights[:-4], quantize(features), error, weight,
+            if encoder.planes > 1:
+                inputs = np.tile(inputs, (1, encoder.planes))
+            result = motivation.sequence(weights[actor_params], inputs, error, weight, planner)
+            return result if error is None else result + [np.zeros_like(p) for p in weights[trunk]]
+        features, cache = encoder.encode(weights[trunk], inputs)
+        result = motivation.sequence(weights[actor_params], quantize(features), error, weight,
                                      planner, input_grad=True)
         if error is None:
             return result
         grads, motor, planning = result
         # Straight-through rounding. The two derivatives are on the unit scale.
         norms.append([float(np.linalg.norm(motor)), float(np.linalg.norm(planning))])
-        return grads + backward(weights[-4:], cache, motor + planning)
+        return grads + encoder.backward(weights[trunk], cache, motor + planning)
 
     def optimize(weights, moments, grads, epoch):
-        for sl, age, rate in ((slice(None, -5), number, .00002),
-                              (slice(-5, -4), number-origin, .01),
-                              (slice(-4, None), number-start, .002)):
+        for sl, age, rate in ((slice(None, 22), number, .00002),
+                              (slice(22, 23), number-origin, .01),
+                              (slice(23, None), number-start, .002)):
             train.adam(weights[sl], moments[0][sl], moments[1][sl], grads[sl],
                        2*age - 1 + epoch, rate)
 
@@ -122,31 +159,33 @@ def learn(state, origin, progress, planner, number, start, jobs, rows):
     return world.World(np.concatenate([planner.episodes, *new])), stats
 
 
-def practice(pool, rounds):
-    state, origin, progress, start, planner = restore()
+def practice(pool, rounds, encoder=PACKED):
+    name, folder = encoder.name, encoder.root
+    state, origin, progress, start, planner = restore(encoder)
     step, params, moments, critic, memory = state
-    export(params, planner)
+    encoder.export(params, planner, name)
     for number in range(step+1, step+rounds+1):
         jobs = together.situations(number)
         maps = world.curriculum(number-start+12)
-        rows = world.run(pool, "shared", maps, jobs)
-        planner, stats = learn(state, origin, progress, planner, number, start, jobs, rows)
+        rows = world.run(pool, name, maps, jobs)
+        planner, stats = learn(state, origin, progress, planner, number, start, jobs, rows, encoder)
         for j in jobs:
             del j["exploration"]
-        school.save(ROOT / f"round-{number}.json", dict(jobs=jobs, maps=maps, results=rows, **stats))
-        motivation.persist(ROOT / "state.npz", (number, params, moments, critic, memory),
+        school.save(folder / f"round-{number}.json", dict(jobs=jobs, maps=maps, results=rows, **stats))
+        motivation.persist(folder / "state.npz", (number, params, moments, critic, memory),
                            origin, progress, start=start, episodes=planner.episodes)
-        export(params, planner)
+        encoder.export(params, planner, name)
         print(number, maps, [r["splits"] for r in rows], stats["visual_gradients"], flush=True)
     return step+rounds
 
 
-def baseline(pool, start):
-    state, _, _, number, planner = initial()
+def baseline(pool, start, encoder=PACKED):
+    state, _, _, number, planner = initial(encoder)
     if number != start:
         raise ValueError("source learner has changed")
-    export(state[1], planner, "shared-start")
-    adapt.evaluate(pool, "shared-start", start, REPORT)
+    name = encoder.name + "-start"
+    encoder.export(state[1], planner, name)
+    adapt.evaluate(pool, name, start, encoder.report)
 
 
 def practice_stats(folder, start, step):
@@ -160,15 +199,22 @@ def practice_stats(folder, start, step):
     return logs, schedule
 
 
-def report():
-    with np.load(ROOT / "state.npz") as state:
+def report(encoder=PACKED):
+    root, results, name = encoder.root, encoder.report, encoder.name
+    with np.load(root / "state.npz") as state:
         step, start = int(state["step"]), int(state["start"])
-    logs, schedule = practice_stats(ROOT, start, step)
+        if encoder.planes > 1:
+            for index, frames in ((0, 2), (12, 3)):
+                weights = state[f"actor_{index}"].reshape(frames, encoder.planes, -1)
+                deviation = weights - weights.mean(1, keepdims=True)
+                print("channel-specific fraction of input weight norm", index,
+                      float(np.linalg.norm(deviation) / np.linalg.norm(weights)))
+    logs, schedule = practice_stats(root, start, step)
     deltas = np.array([log["deltas"] for log in logs])
     gradients = np.array([log["visual_gradients"] for log in logs])
     print("rounds updated: motor, planner, gate, CNN",
           *(np.count_nonzero(group.sum(1)) for group in
-            (deltas[:, :12], deltas[:, 12:-5], deltas[:, -5:-4], deltas[:, -4:])))
+            (deltas[:, :12], deltas[:, 12:22], deltas[:, 22:23], deltas[:, 23:])))
     print("mean feature gradient norms: motor, planner", gradients.mean(0))
     for track in world.MAPS:
         rows = [row for log in logs for name, row in zip(log["maps"], log["results"], strict=True)
@@ -176,7 +222,15 @@ def report():
         if rows:
             print(track, "practice", len(rows), motivation.crossings(rows))
 
-    modes = [(REPORT, "shared-start", start), (REPORT, "shared", step)]
+    modes = [(results, name+"-start", start), (results, name, step)]
+    if encoder.ablate:
+        modes.append((results, name+"-mean", step))
+    if encoder.planes > 1 and (ROOT / "state.npz").exists():
+        with np.load(ROOT / "state.npz") as small:
+            if (int(small["start"]), int(small["step"])) == (start, step):
+                if practice_stats(ROOT, start, step)[1] != schedule:
+                    raise ValueError("unmatched shared CNN practice")
+                modes.append((REPORT, "shared", step))
     for mode in adapt.MODES:
         folder = adapt.ROOT / mode
         if not (folder / "state.npz").exists():
@@ -207,26 +261,29 @@ def report():
                   "clean", motivation.crossings(rows[::stride]))
 
 
-def main():
+def main(encoder=PACKED):
+    root, results, name = encoder.root, encoder.report, encoder.name
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--practice", type=int, default=0)
     parser.add_argument("--test", action="store_true")
     args = parser.parse_args()
     if args.practice < 0:
         parser.error("expected nonnegative rounds")
-    ROOT.mkdir(exist_ok=True)
-    with (ROOT / "lock").open("a") as lock, ThreadPoolExecutor(4) as pool:
+    root.mkdir(exist_ok=True)
+    with (root / "lock").open("a") as lock, ThreadPoolExecutor(4) as pool:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if not args.practice and not (ROOT / "state.npz").exists():
+        if not args.practice and not (root / "state.npz").exists():
             parser.error("start with --practice N")
         if args.practice or args.test:
-            step = practice(pool, args.practice)
+            step = practice(pool, args.practice, encoder)
         if args.test:
-            adapt.evaluate(pool, "shared", step, REPORT)
-            with np.load(ROOT / "state.npz") as data:
-                baseline(pool, int(data["start"]))
+            adapt.evaluate(pool, name, step, results)
+            if encoder.ablate:
+                encoder.ablate(pool, step)
+            with np.load(root / "state.npz") as data:
+                baseline(pool, int(data["start"]), encoder)
         if args.test or not args.practice:
-            report()
+            report(encoder)
 
 
 if __name__ == "__main__":

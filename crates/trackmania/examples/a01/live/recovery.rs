@@ -267,16 +267,19 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                             crate::imitation::vision::sample(pixels, &mut samples);
                         }
                         let record = job.record_views && ms.is_multiple_of(100);
-                        if training && mode == "deep-shared" {
+                        if training && matches!(mode.as_str(), "deep-shared" | "deep-spatial") {
                             const HEX: &[u8] = b"0123456789abcdef";
                             for x in crate::imitation::shared::rgb(pixels) {
                                 rgb.push(HEX[(x >> 4) as usize] as char);
                                 rgb.push(HEX[(x & 15) as usize] as char);
                             }
                         }
+                        // Prime the learner on the exact shared observations.
+                        // Its first command at release still incurs the motor delay.
+                        let mut keys = driver.keys(ms, pixels, 0);
                         if training || record {
                             let view = match &driver {
-                                Controller::Reactive(cnn) => cnn.observe(pixels),
+                                Controller::Reactive(cnn) => cnn.recorded_view(pixels),
                                 _ => super::image(pixels),
                             };
                             if training {
@@ -286,9 +289,6 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
                                 views.push(pooled(&view));
                             }
                         }
-                        // Prime the learner on the exact shared observations.
-                        // Its first command at release still incurs the motor delay.
-                        let mut keys = driver.keys(ms, pixels, 0);
                         if let Some(base) = &mut approach
                             && ms < job.onset + job.duration
                         {
@@ -317,7 +317,7 @@ pub fn challenge(dir: &Path, args: &[String]) -> RenderResult<()> {
             if mode == "deep-curious" {
                 result["gates"] = serde_json::json!(gates);
             }
-            if mode == "deep-shared" {
+            if !rgb.is_empty() {
                 result["rgb"] = rgb.into();
             }
             result["masks"] = serde_json::json!(masks);

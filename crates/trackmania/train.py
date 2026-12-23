@@ -24,7 +24,7 @@ def lap(path):
 def patches(images):
     # Valid 4x4 convolution, stride two. Order matches imitation.rs.
     windows = np.lib.stride_tricks.sliding_window_view(images, (4, 4), axis=(2, 3))
-    return windows[:, :, ::2, ::2].transpose(0, 2, 3, 1, 4, 5).reshape(-1, 171, 32)
+    return windows[:, :, ::2, ::2].transpose(0, 2, 3, 1, 4, 5).reshape(len(images), 171, 16 * images.shape[1])
 
 
 def initialize(rng):

@@ -15,6 +15,7 @@ import world
 import vision
 import adapt
 import shared
+import spatial
 import ppo
 import school
 import scheduler
@@ -1046,6 +1047,100 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class SpatialTests(unittest.TestCase):
+    def test_expansion_preserves_single_plane_replay(self):
+        params = together.initial() + [np.zeros(65, np.float32)]
+        moments = together.zeros(params)
+        frames = np.random.default_rng(82).integers(0, 65, (60, 800), dtype=np.uint8)
+        before = motivation.sequence(params, frames)
+        spatial.expand(params, moments)
+        after = motivation.sequence(params, np.tile(frames, (1, 4)))
+        np.testing.assert_allclose(before, after, atol=1e-5)
+        for group in moments:
+            self.assertEqual([p.shape for p in params], [p.shape for p in group])
+
+    def test_averaging_removes_channel_preferences_only_in_the_copy(self):
+        params = together.initial() + [np.zeros(65, np.float32)]
+        spatial.expand(params, together.zeros(params))
+        params[0][0, 0] += 1
+        params[12][0, 0] -= 1
+        averaged = spatial.average_inputs(params)
+        for i, n in ((0, 2), (12, 3)):
+            original = params[i].reshape(n, 4, -1)
+            tied = averaged[i].reshape(n, 4, -1)
+            np.testing.assert_array_equal(tied[:, 0], tied[:, 3])
+            np.testing.assert_allclose(tied.sum(1), original.sum(1), atol=1e-6)
+            self.assertFalse(np.array_equal(tied, original))
+
+    def test_rgb_kernel_gradients(self):
+        rng = np.random.default_rng(847)
+        rgb = rng.integers(0, 256, (2, 2400), dtype=np.uint8)
+        params = [p.astype(float) for p in spatial.initialize()]
+        features, cache = spatial.encode(params, rgb)
+        self.assertEqual(features.shape, (2, 4, 20, 40))
+        error = rng.normal(size=features.shape)
+        grads = spatial.backward(params, cache, error)
+        for p, g in zip(params, grads, strict=True):
+            i = np.argmax(abs(g))
+            eps = 1e-7
+            p.flat[i] += eps
+            high = (spatial.encode(params, rgb)[0] * error).sum()
+            p.flat[i] -= 2*eps
+            low = (spatial.encode(params, rgb)[0] * error).sum()
+            p.flat[i] += eps
+            self.assertAlmostEqual(g.flat[i], (high-low)/(2*eps), delta=1e-5)
+
+    def test_feature_gradients_distinguish_planes(self):
+        rng = np.random.default_rng(283)
+        params = together.initial() + [np.zeros(65, np.float32)]
+        spatial.expand(params, together.zeros(params))
+        for i in (0, 12):
+            params[i] *= rng.uniform(.5, 1.5, size=params[i].shape)
+        x = rng.uniform(.1, .9, (49, 4, 20, 40)).astype(np.float32)
+        # Hold the mean (and hence the forecast residual) exactly fixed.
+        x[:, 1] = 1 - x[:, 0]
+        x[:, 3] = 1 - x[:, 2]
+        error = np.zeros((49, 4), np.float32)
+        error[36:, 2] = 1
+        _, motor, planner = motivation.sequence(params, x*64, error, input_grad=True)
+        for grad in (motor, planner):
+            self.assertEqual(grad.shape, x.shape)
+            self.assertGreater(np.linalg.norm(grad[:, 0] - grad[:, 1]), 0)
+        for i in (0, 5, 38):
+            g = motor[i] + planner[i]
+            j = np.argmax(abs(g[0] - g[1]))
+            eps = .001
+            direction = np.zeros_like(x)
+            direction[i, 0].flat[j], direction[i, 1].flat[j] = eps, -eps
+            high = motivation.sequence(params, (x+direction)*64)
+            low = motivation.sequence(params, (x-direction)*64)
+            actual = ((high-low)*error).sum()/(2*eps)
+            self.assertAlmostEqual(g[0].flat[j]-g[1].flat[j], actual, delta=.004)
+
+    def test_spatial_update_with_legacy_and_rgb_replay(self):
+        rng = np.random.default_rng(29)
+        params = together.initial() + [np.zeros(65, np.float32)]
+        spatial.expand(params, together.zeros(params))
+        params.extend(spatial.initialize())
+        with tempfile.TemporaryDirectory() as tmp:
+            state = together.resume(Path(tmp)/"state.npz", params)
+        state[-1].append((np.zeros((81, 800), np.uint8), np.zeros((81, 4), np.float32)))
+        progress = motivation.value.Value(400, 316)
+        rows = []
+        for _ in range(2):
+            rgb = rng.integers(0, 256, (91, 2400), dtype=np.uint8)
+            features = shared.quantize(spatial.encode(params[-6:], rgb)[0])
+            masks = np.floor(features.mean(1) + .5).astype(np.uint8)
+            rows.append(dict(start=[0, 0], masks=masks, rgb=rgb.tobytes().hex(),
+                             splits=[900, 1500, 1800]))
+        jobs = [dict(exploration=rng.normal(0, deep.SIGMA, (91, 4))) for _ in rows]
+        planner = world.World(np.empty((0, 97), np.float32))
+        _, stats = shared.learn(state, 0, progress, planner, 1, 0, jobs, rows, spatial.SPATIAL)
+        self.assertTrue(np.all(np.array(stats["deltas"])[-6:] > 0))
+        self.assertTrue(np.all(np.array(stats["visual_gradients"]) > 0))
+        np.testing.assert_array_equal(state[-1][-1][0], rgb)
 
 
 class SharedTests(unittest.TestCase):

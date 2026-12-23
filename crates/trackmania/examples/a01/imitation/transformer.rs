@@ -132,16 +132,27 @@ impl Transformer {
     }
 
     pub(super) fn validate_timing(&self, direct: bool, age_scale: f32) -> RenderResult<()> {
-        if self.weights.each_ref().map(Vec::len) != SIZES
+        self.validate_planes(direct, age_scale, 1)
+    }
+
+    pub(super) fn validate_planes(
+        &self,
+        direct: bool,
+        age_scale: f32,
+        planes: usize,
+    ) -> RenderResult<()> {
+        let mut sizes = SIZES;
+        sizes[0] *= planes;
+        if self.weights.each_ref().map(Vec::len) != sizes
             || self.gate.len() != if direct { 0 } else { 193 }
-            || self.check.len() != 5 * 2400
+            || self.check.len() != 5 * 2400 * planes
             || self.logits.len() != 5 * 64
             || self.gains.len() != if direct { 0 } else { 5 }
         {
             return Err("unexpected transformer shape".into());
         }
         let mut memory = Memory::default();
-        for (i, screen) in self.check.as_chunks::<2400>().0.iter().enumerate() {
+        for (i, screen) in self.check.chunks_exact(2400 * planes).enumerate() {
             let input: Vec<_> = screen.iter().map(|&v| v as f32 / 64.).collect();
             let logits = if direct {
                 self.timed_forward(&mut memory, &input, age_scale)

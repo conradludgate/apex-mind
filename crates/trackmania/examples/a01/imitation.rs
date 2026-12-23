@@ -5,6 +5,7 @@ mod gru;
 mod opening;
 pub mod school;
 pub mod shared;
+mod spatial;
 mod together;
 mod transformer;
 pub mod vision;
@@ -37,6 +38,7 @@ struct Model {
     world: Option<world::World>,
     vision: Option<Vec<u8>>,
     shared: Option<shared::Encoder>,
+    spatial: Option<Box<spatial::Encoder>>,
     learned_percent: Option<u8>,
     trust: Option<Vec<f32>>,
     thought: Option<transformer::Transformer>,
@@ -106,6 +108,9 @@ pub fn world_mode(name: &str) -> bool {
         || matches!(
             name,
             "deep-world"
+                | "deep-spatial"
+                | "deep-spatial-start"
+                | "deep-spatial-mean"
                 | "deep-shared"
                 | "deep-shared-start"
                 | "deep-reference"
@@ -204,13 +209,17 @@ impl Model {
         let mut features = Vec::with_capacity(171 * F + 256);
         for y in (0..=16).step_by(2) {
             for x in (0..=36).step_by(2) {
-                let mut patch = [0.; 32];
-                for k in 0..16 {
-                    let i = (y + k / 4) * 40 + x + k % 4;
-                    patch[k] = now[i] as f32 / 64.;
-                    patch[k + 16] = patch[k] - previous[i] as f32 / 64.;
+                let mut patch = [0.; 128];
+                let planes = now.len() / 800;
+                for c in 0..planes {
+                    for k in 0..16 {
+                        let i = c * 800 + (y + k / 4) * 40 + x + k % 4;
+                        let j = c * 16 + k;
+                        patch[j] = now[i] as f32 / 64.;
+                        patch[j + 16 * planes] = patch[j] - previous[i] as f32 / 64.;
+                    }
                 }
-                features.extend(linear::<F>(&patch, conv, b).map(|v| v.max(0.)));
+                features.extend(linear::<F>(&patch[..32 * planes], conv, b).map(|v| v.max(0.)));
             }
         }
         if let Some(depth) = &self.depth {
@@ -432,6 +441,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    spatial_history: VecDeque<[u8; 3200]>,
     channels: Option<Box<[together::Channel; 2]>>,
     pub exploration: Vec<[f32; 4]>,
     pub training_pair: Option<Vec<f32>>,
@@ -574,6 +584,19 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if matches!(
+            file,
+            "deep-spatial" | "deep-spatial-start" | "deep-spatial-mean"
+        ) != model.spatial.is_some()
+        {
+            return Err("unexpected spatial encoder".into());
+        }
+        let planes = if let Some(net) = &model.spatial {
+            net.validate()?;
+            4
+        } else {
+            1
+        };
         if matches!(file, "deep-shared" | "deep-shared-start") != model.shared.is_some() {
             return Err("unexpected shared CNN".into());
         }
@@ -619,7 +642,7 @@ impl Cnn {
             return Err("unexpected continuous planner".into());
         }
         if let Some(net) = &model.thought {
-            net.validate_timing(true, 1. / 6.)?;
+            net.validate_planes(true, 1. / 6., planes)?;
         }
         let channels = (model.thought.is_some() && !matches!(name, "deep-quiet" | "deep-muted"))
             .then(Box::default);
@@ -672,14 +695,14 @@ impl Cnn {
         }
         if model.weights.each_ref().map(Vec::len)
             != [
-                32 * filters,
+                32 * filters * planes,
                 filters,
                 (171 * filters + 256) * width,
                 width,
                 width * 4,
                 4,
             ]
-            || model.check.len() != 1600
+            || model.check.len() != 1600 * planes
         {
             return Err("unexpected CNN shape".into());
         }
@@ -689,7 +712,7 @@ impl Cnn {
         {
             return Err("invalid steering gain".into());
         }
-        let (previous, now) = model.check.split_at(800);
+        let (previous, now) = model.check.split_at(800 * planes);
         let logits = model.predict(now, previous, &[0.; 256]);
         if logits
             .iter()
@@ -722,6 +745,7 @@ impl Cnn {
         }
         Ok(Self {
             channels,
+            spatial_history: VecDeque::new(),
             exploration: Vec::new(),
             collecting,
             correction,
@@ -773,7 +797,18 @@ impl Cnn {
         self.planning.active
     }
 
-    pub fn observe(&self, pixels: &[u8]) -> [u8; 800] {
+    // Record the same representation used for this decision, after keys().
+    pub fn recorded_view(&self, pixels: &[u8]) -> [u8; 800] {
+        if let Some(last) = self.spatial_history.back() {
+            return spatial::summary(last);
+        }
+        self.history
+            .back()
+            .copied()
+            .unwrap_or_else(|| self.observe(pixels))
+    }
+
+    fn observe(&self, pixels: &[u8]) -> [u8; 800] {
         if let Some(encoder) = &self.model.shared {
             return encoder.encode(&shared::rgb(pixels));
         }
@@ -792,6 +827,38 @@ impl Cnn {
     }
 
     pub fn keys(&mut self, ms: usize, pixels: &[u8], slot: usize) -> u8 {
+        if let Some(encoder) = &self.model.spatial {
+            let mut now = encoder.encode(&shared::rgb(pixels));
+            let mut previous = self.spatial_history.front().copied().unwrap_or(now);
+            if self.spatial_history.len() == 5 {
+                self.spatial_history.pop_front();
+            }
+            self.spatial_history.push_back(now);
+            let mut outputs = [[0.; 4]; 2];
+            for (view, output) in outputs.iter_mut().enumerate() {
+                if view == 1 {
+                    spatial::flip(&mut now);
+                    spatial::flip(&mut previous);
+                }
+                let signal = self.channels.as_mut().unwrap()[view].update(
+                    self.model.thought.as_ref().unwrap(),
+                    ms,
+                    &now,
+                    self.model.trust.as_deref(),
+                    self.model.world.as_ref(),
+                );
+                *output = self.model.run(
+                    &now,
+                    &previous,
+                    &signal,
+                    Influence::Embedding(100),
+                    Some(&mut self.recurrent[view]),
+                );
+            }
+            let logits =
+                std::array::from_fn(|i| (outputs[0][i] + outputs[1][[0, 1, 3, 2][i]]) * 0.5);
+            return self.apply_logits(ms, logits);
+        }
         let now = self.observe(pixels);
         let (slot, strength) = if matches!(
             self.influence,
@@ -950,6 +1017,10 @@ impl Cnn {
             }
             return taps([gas, brake, 0., steering], 1., &mut self.residual);
         }
+        self.apply_logits(ms, logits)
+    }
+
+    fn apply_logits(&mut self, ms: usize, logits: [f32; 4]) -> u8 {
         let logits = if let Some(noise) = self.exploration.get(ms / 20) {
             std::array::from_fn(|i| logits[i] + noise[i])
         } else {

@@ -7,7 +7,7 @@ use super::{
 #[derive(Default)]
 pub(super) struct Channel {
     memory: Memory,
-    history: VecDeque<[u8; 800]>,
+    history: VecDeque<Vec<u8>>,
     pending: VecDeque<(usize, [f32; 64])>,
     active: Option<[f32; 64]>,
 }
@@ -17,19 +17,24 @@ impl Channel {
         &mut self,
         net: &Transformer,
         ms: usize,
-        frame: &[u8; 800],
+        features: &[u8],
         trust: Option<&[f32]>,
         world: Option<&super::world::World>,
     ) -> [f32; 256] {
+        let summary;
+        let frame = if features.len() == 800 {
+            features.try_into().unwrap()
+        } else {
+            summary = super::spatial::summary(features);
+            &summary
+        };
         if ms.is_multiple_of(100) {
-            let previous = self.history.back().unwrap_or(frame);
-            let oldest = self.history.front().unwrap_or(frame);
-            let mut input = [0.; 2400];
+            let previous = self.history.back().map(Vec::as_slice).unwrap_or(features);
+            let oldest = self.history.front().map(Vec::as_slice).unwrap_or(features);
+            let mut input = vec![0.; 3 * features.len()];
             for (part, screen) in input
-                .as_chunks_mut::<800>()
-                .0
-                .iter_mut()
-                .zip([frame, previous, oldest])
+                .chunks_exact_mut(features.len())
+                .zip([features, previous, oldest])
             {
                 for (x, &v) in part.iter_mut().zip(screen) {
                     *x = v as f32 / 64.;
@@ -46,7 +51,7 @@ impl Channel {
             if self.history.len() == 2 {
                 self.history.pop_front();
             }
-            self.history.push_back(*frame);
+            self.history.push_back(features.to_vec());
         }
         let mut signal = self.receive(ms, frame);
         if let Some(weights) = trust {

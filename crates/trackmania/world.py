@@ -59,7 +59,8 @@ class World:
         return np.where(use, blend, thoughts), np.where(use, .65, 1.).astype(np.float32)
 
     def observe(self, planner, row):
-        masks = np.asarray(row["masks"], np.uint8).reshape(-1, 800)
+        masks = np.asarray(row.get("planner_input", row["masks"]), np.uint8).reshape(
+            -1, 800*(planner[0].shape[0] // 2400))
         _, (_, _, _, _, views, _, scale, sent) = together.plan(planner, masks, self)
         indices = np.arange(0, len(masks) - HORIZON, together.PERIOD)
         if not len(indices):

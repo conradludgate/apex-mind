@@ -60,8 +60,8 @@ def visual(params, images, signals=None):
 def export(name, params, *, source=None):
     if source is None:
         source = json.loads((train.ROOT / "tmx.json").read_text())
-    prev, now = np.array(source["check"], np.float32).reshape(2, 20, 40) / 64
-    logits, _ = visual(params, np.stack([now, now - prev])[None])
+    prev, now = np.array(source["check"], np.float32).reshape(2, -1, 20, 40) / 64
+    logits, _ = visual(params, np.concatenate([now, now - prev])[None])
     check = np.random.default_rng(4).normal(size=(16, 1, 32)).astype(np.float32)
     prediction, _ = capacity.gru(params[6:10], check)
     source.update(weights=[p.ravel().tolist() for p in params[:6]], logits=logits[0].tolist(),
@@ -117,10 +117,11 @@ def depth_backward(x, y, kernel, axis, gradient):
 
 def sequence(params, masks, error=None, *, signals=None, input_grad=False):
     """Reproduce the Rust mirror ensemble and differentiate its mean logits."""
-    now = masks.astype(np.float32).reshape(-1, 20, 40) / 64
+    channels = params[0].shape[0] // 32
+    now = masks.astype(np.float32).reshape(-1, channels, 20, 40) / 64
     previous = now[np.maximum(0, np.arange(len(now)) - 5)]
-    images = np.stack((now, now - previous), axis=1)
-    paired = np.stack((images, images[..., ::-1]), axis=1).reshape(-1, 2, 20, 40)
+    images = np.concatenate((now, now - previous), axis=1)
+    paired = np.stack((images, images[..., ::-1]), axis=1).reshape(-1, 2*channels, 20, 40)
     logits, (x, first, second, third, h) = visual(params, paired, signals)
     hidden = h.reshape(len(now), 2, 32)
     offsets, cache = capacity.gru(params[6:10], hidden)
@@ -141,24 +142,24 @@ def sequence(params, masks, error=None, *, signals=None, input_grad=False):
     ds, vertical = depth_backward(second, third, params[11], 1, dt)
     df, horizontal = depth_backward(first, second, params[10], 2, ds)
     dc = (df * (first > 0)).reshape(-1, 8)
-    gradients = [x.reshape(-1, 32).T @ dc, dc.sum(0), dense, dh.sum(0),
+    gradients = [x.reshape(-1, 32*channels).T @ dc, dc.sum(0), dense, dh.sum(0),
                  h.T @ dy, dy.sum(0), *recurrent, horizontal, vertical]
     if signals is None:
         return gradients
     dense[-256:] = signals.T @ dh
     incoming = dh @ params[2][-256:].T
     if input_grad:
-        patches = (dc @ params[0].T).reshape(len(now), 2, 9, 19, 2, 4, 4)
+        patches = (dc @ params[0].T).reshape(len(now), 2, 9, 19, 2*channels, 4, 4)
         # Sum overlapping receptive fields and undo the mirror ensemble.
         patches = patches[:, 0] + patches[:, 1, :, ::-1, :, :, ::-1]
         frames = np.zeros_like(images)
         for i in range(4):
             for j in range(4):
                 frames[:, :, i:i+18:2, j:j+38:2] += patches[..., i, j].transpose(0, 3, 1, 2)
-        gradient = frames[:, 0] + frames[:, 1]
-        gradient[:-5] -= frames[5:, 1]
-        gradient[0] -= frames[:5, 1].sum(0)
-        return gradients, incoming, gradient
+        gradient = frames[:, :channels] + frames[:, channels:]
+        gradient[:-5] -= frames[5:, channels:]
+        gradient[0] -= frames[:5, channels:].sum(0)
+        return gradients, incoming, gradient[:, 0] if channels == 1 else gradient
     return gradients, incoming
 
 

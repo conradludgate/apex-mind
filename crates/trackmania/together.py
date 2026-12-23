@@ -31,12 +31,14 @@ def initial():
 
 def plan(params, masks, world=None):
     # Both views have independent causal attention histories.
-    now = masks.reshape(-1, 20, 40).astype(np.float32) / 64
+    planes = params[0].shape[0] // 2400
+    now = masks.reshape(-1, planes, 20, 40).astype(np.float32) / 64
     pair = np.stack((now, now[..., ::-1]), axis=0)
-    pooled = pair.reshape(2, len(now), 4, 5, 8, 5).mean((3, 5)).reshape(2, len(now), 32)
+    summary = pair[:, :, 0] if planes == 1 else np.floor(pair.mean(2)*64 + .5) / 64
+    pooled = summary.reshape(2, len(now), 4, 5, 8, 5).mean((3, 5)).reshape(2, len(now), 32)
     requests = np.arange(0, len(now), PERIOD)
     indices = np.maximum(0, requests[:, None] - [0, 5, 10])
-    screens = pair[:, indices].reshape(2, len(requests), 2400)
+    screens = pair[:, indices].reshape(2, len(requests), 2400*planes)
     raw, cache = transformer.forward(params, screens, age_scale=1/6)
     thought = np.tanh(raw[..., :32])
     forecast = 1 / (1 + np.exp(-raw[..., 32:]))
@@ -69,13 +71,15 @@ def plan_grad(params, saved, error, prediction_weight, *, input_grad=False):
     # and the observed side of the live innovation, including mirrored views.
     grads, ds = transformer.backward(params, screens, cache, grad, input_grad=True)
     n = pooled.shape[1]
-    frames = np.zeros((2, n, 20, 40), np.float32)
+    planes = screens.shape[-1] // 2400
+    frames = np.zeros((2, n, planes, 20, 40), np.float32)
     indices = np.maximum(0, np.arange(0, n, PERIOD)[:, None] - [0, 5, 10])
     for view in range(2):
-        np.add.at(frames[view], indices, ds[view].reshape(len(indices), 3, 20, 40))
-    residual = incoming[..., 32:].reshape(2, len(ids), 4, 1, 8, 1)
-    frames[:, DELAY:].reshape(2, len(ids), 4, 5, 8, 5)[:] += residual / 25
-    return grads, frames[0] + frames[1, :, :, ::-1]
+        np.add.at(frames[view], indices, ds[view].reshape(len(indices), 3, planes, 20, 40))
+    residual = incoming[..., 32:].reshape(2, len(ids), 1, 4, 1, 8, 1)
+    frames[:, DELAY:].reshape(2, len(ids), planes, 4, 5, 8, 5)[:] += residual / (25*planes)
+    gradient = frames[0] + frames[1, ..., ::-1]
+    return grads, gradient[:, 0] if planes == 1 else gradient
 
 
 def sequence(params, masks, error=None, prediction_weight=0.):
@@ -114,16 +118,17 @@ def bootstrap():
     return params
 
 
-def export(name, params, *, trust=None, world=None, vision=None, learned_percent=None, shared=None):
+def export(name, params, *, trust=None, world=None, vision=None, learned_percent=None, shared=None, spatial=None):
     # Synthetic fixtures check both networks independently in the Rust loader.
     rng = np.random.default_rng(442)
-    check = rng.integers(0, 65, (5, 2400), dtype=np.uint8)
+    planes = params[12].shape[0] // 2400
+    check = rng.integers(0, 65, (5, 2400*planes), dtype=np.uint8)
     logits = transformer.forward(params[12:], check[None].astype(np.float32)/64, 1/6)[0]
     thought = dict(weights=[p.ravel().tolist() for p in params[12:]],
                    check=check.ravel().tolist(), logits=logits.ravel().tolist())
     deep.export(name, params[:12], source=dict(thought=thought, trust=trust, world=world, steering_gain=1.5,
-                                              vision=vision, learned_percent=learned_percent, shared=shared,
-                                              check=check[0, :1600].tolist()))
+                                              vision=vision, learned_percent=learned_percent, shared=shared, spatial=spatial,
+                                              check=check[0, :1600*planes].tolist()))
 
 
 def evaluate(pool, name, report=REPORT):

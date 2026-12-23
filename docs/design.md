@@ -3299,3 +3299,81 @@ starts, this is evidence that the training path works and leaves the
 benefit of continued learning unresolved. A useful next comparison
 would preserve explicit channel axes and more spatial detail in both
 downstream networks, with the same practice budget and multiple seeds.
+
+#### Explicit visual channels
+
+The small CNN packs four features into each tile. This makes horizontal
+reflection exchange adjacent feature identities and leaves only 20 × 10
+distinct locations. The larger version operates on the same downsampled
+40 × 20 RGB grid with stride one throughout. The shared encoder has
+2,084 parameters, up from 276.
+
+| Layer | Output at each location | Activation |
+| --- | ---: | --- |
+| 3 × 3 RGB convolution with zero padding after centring | 32 | ReLU |
+| 1 × 1 convolution | 32 | ReLU |
+| 1 × 1 convolution | 4 | Sigmoid |
+
+System One receives four current feature planes and four changes over
+100 ms. Its 4 × 4 filters now read 128 inputs at each stride. System
+Two projects three frames of four planes into its 64-wide transformer,
+giving each request 9,600 inputs. Reflect each plane independently.
+Both systems send gradients back to the shared encoder. The input
+layers can give each feature a different weight at every kernel tap
+or transformer input location. Keep the delays and learning rates of
+the small CNN experiment.
+
+To retain the earlier critic, episodic keys and 32-value forecast
+interface, use a rounded channel mean for those auxiliary inputs.
+The two policy paths receive all four planes. The mean also feeds
+the existing progress and novelty estimators, whose usefulness on
+learned features remains uncertain.
+
+**Initialization and controls.** Start from the same round 36 state.
+Replicate each existing motor and transformer input weight over four
+channels and divide it by four. Copy the corresponding Adam moments.
+With a repeated single-plane observation the initial projections agree
+with the old model. This lets the driver replay its own earlier successes
+without reconstructing RGB. New successes retain RGB for training the
+entire encoder. No new demonstrations are used.
+
+This initialization starts the two readers with equal channel weights.
+To measure how far they separate, subtract the channel mean at each
+input weight and divide the norm of the differences by the norm of the
+full input matrix. As an exploratory test, replace each weight by that
+mean in an evaluation copy. This removes channel preferences while
+preserving the shared CNN, the two trained networks' other weights
+and both memories. It tests the effect of those preferences at inference.
+
+#### Explicit channel results
+
+The policy grew from 338,353 to 801,729 parameters. Most of the increase
+came from the transformer's wider input projection. Rounds 37–52 used
+the same starts, interventions and noise schedule as the other 64-drive
+runs. Both systems, the gate and the encoder changed in every round.
+The driver finished 1/16 A03 practice drives and missed the first
+checkpoint on all 32 A01 and 16 A02 practice drives.
+
+| Policy | A01 CP1 | A02 CP1 | A03 finishes | Additional A03 finishes |
+| --- | ---: | ---: | ---: | ---: |
+| Larger CNN before practice | 0/20 | 3/20 | 2/20 | 3/36 |
+| Larger CNN after practice | 0/20 | 2/20 | 5/20 | 2/36 |
+| Larger CNN with averaged input weights | 0/20 | 5/20 | 3/20 | 2/36 |
+| Small shared CNN after practice | 0/20 | 0/20 | 6/20 | 9/36 |
+| Pointwise RGB after practice | 0/20 | 0/20 | 2/20 | 4/36 |
+| Asphalt after practice | 3/20 | 0/20 | 10/20 | 28/36 |
+
+None finished A01 or A02. A02 crossings occurred before practice too.
+The larger trained CNN finished just one of the 16 clean A03 drives
+across both panels. Its improvement on the first panel did not repeat
+on the second.
+
+The channel-specific fraction of the input weight norm was 0.0069%
+for System One and 0.142% for System Two. Averaging affected some
+outcomes in both directions. The small differences and mixed effect
+suggest testing the initialization and update rates of the expanded
+layers. A useful control would add independent perturbations that sum
+to zero across channels. That preserves the response to repeated
+legacy frames while allowing distinct responses to RGB features from
+the first round. Repeat across seeds before attributing the results
+to network size.

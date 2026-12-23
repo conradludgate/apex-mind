@@ -1087,3 +1087,23 @@ The report also checks and includes earlier asphalt and pointwise RGB
 experiments with matching practice budgets and test starts. Select
 `--deep-shared` for the trained driver or `--deep-shared-start` for
 the initial driver in the Rust example.
+
+## Training with explicit visual channels
+
+Use the same saved world state and live fixtures as for the shared CNN.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/spatial.py --practice 16 --test
+python3 crates/trackmania/spatial.py
+```
+
+The [larger encoder](docs/design.md#explicit-visual-channels) sends
+four 40 × 20 feature maps to each system. The first run widens the
+existing input layers. Later practice resumes from
+`local/a01/spatial/state.npz`. Each round adds four autonomous drives.
+Use `--deep-spatial` for live driving. Tests in `local/evaluation/spatial`
+include the starting driver and a copy of the trained driver with
+averaged channel weights. Keep the original world state to repeat the
+starting evaluation. The report includes earlier controls when their
+practice schedules and evaluation panels match.
