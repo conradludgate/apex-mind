@@ -37,8 +37,8 @@ def clipped_gradient(mean, old, noise, advantage):
     return scale[:, None] * residual
 
 
-def update(params, critic, moments, memory, jobs, rows, step):
-    if not rows or any(row["start"] != rows[0]["start"] for row in rows):
+def update(params, critic, moments, memory, jobs, rows, step, *, actor=deep.sequence, paired=True):
+    if not rows or (paired and any(row["start"] != rows[0]["start"] for row in rows)):
         raise ValueError("unpaired practice")
     episodes = []
     batch = []
@@ -51,7 +51,7 @@ def update(params, critic, moments, memory, jobs, rows, step):
         # Freeze the critic baseline before learning from these returns.
         advantage = ep.returns(HORIZON) - critic.predict(ep.observations)
         noise = np.array(job["exploration"], np.float32)[:len(masks)]
-        batch.append((masks, deep.sequence(params, masks), noise, advantage))
+        batch.append((masks, actor(params, masks), noise, advantage))
     advantages = np.concatenate([item[-1] for item in batch])
     scale = max(advantages.std(), 1e-5)
     centre = advantages.mean()
@@ -64,7 +64,7 @@ def update(params, critic, moments, memory, jobs, rows, step):
             def objective(mean):
                 return clipped_gradient(mean, old, noise, (advantage - centre) / scale) / len(advantages)
 
-            for g, grad in zip(total, deep.sequence(params, masks, objective), strict=True):
+            for g, grad in zip(total, actor(params, masks, objective), strict=True):
                 g += grad
         if replay:
             masks, target = replay
@@ -72,7 +72,7 @@ def update(params, critic, moments, memory, jobs, rows, step):
             def retention(mean):
                 return .25 * (mean - target) / (len(masks) * VAR)
 
-            for g, grad in zip(total, deep.sequence(params, masks, retention), strict=True):
+            for g, grad in zip(total, actor(params, masks, retention), strict=True):
                 g += grad
         train.adam(params, *moments, total, 2 * step - 1 + epoch, .00002)
     for row, (masks, old, _, _) in zip(rows, batch, strict=True):

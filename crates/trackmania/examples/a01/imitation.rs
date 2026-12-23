@@ -4,6 +4,7 @@ mod forecast;
 mod gru;
 mod opening;
 pub mod school;
+mod together;
 mod transformer;
 use super::{RenderResult, WIDTH, policy::asphalt};
 use std::{
@@ -30,6 +31,7 @@ pub fn image(pixels: &[u8]) -> [u8; 800] {
 
 #[derive(serde::Deserialize)]
 struct Model {
+    thought: Option<transformer::Transformer>,
     depth: Option<[Vec<f32>; 2]>,
     gru: Option<gru::Gru>,
     weights: [Vec<f32>; 6],
@@ -90,7 +92,14 @@ impl Influence {
 pub fn deep_mode(name: &str) -> bool {
     matches!(
         name,
-        "deep-base" | "deep-random" | "deep-bandit" | "deep-ppo-random" | "deep-ppo-bandit"
+        "deep-seed"
+            | "deep-together"
+            | "deep-muted"
+            | "deep-base"
+            | "deep-random"
+            | "deep-bandit"
+            | "deep-ppo-random"
+            | "deep-ppo-bandit"
     )
 }
 
@@ -385,6 +394,7 @@ impl<T: Copy> Planning<T> {
 }
 
 pub struct Cnn {
+    channels: Option<Box<[together::Channel; 2]>>,
     pub exploration: Vec<[f32; 4]>,
     pub training_pair: Option<Vec<f32>>,
     collecting: bool,
@@ -515,6 +525,7 @@ impl Cnn {
             None
         };
         let file = match name {
+            "deep-muted" => "deep-together",
             "adaptive" => "influence",
             "plan-only" => "predictive",
             "selective" => "transformer",
@@ -523,6 +534,13 @@ impl Cnn {
         let file = capacity.unwrap_or(file);
         let path = dir.join(format!("{file}.json"));
         let mut model: Model = serde_json::from_slice(&fs::read(path)?)?;
+        if matches!(file, "deep-seed" | "deep-together") != model.thought.is_some() {
+            return Err("unexpected continuous planner".into());
+        }
+        if let Some(net) = &model.thought {
+            net.validate_timing(true, 1. / 6.)?;
+        }
+        let channels = (model.thought.is_some() && name != "deep-muted").then(Box::default);
         if (name == "system-two") != model.planner.is_some()
             || matches!(file, "transformer" | "influence") != model.transformer.is_some()
         {
@@ -621,6 +639,7 @@ impl Cnn {
             net.adapt(serde_json::from_slice(&fs::read(dir.join(file))?)?)?;
         }
         Ok(Self {
+            channels,
             exploration: Vec::new(),
             collecting,
             correction,
@@ -713,10 +732,13 @@ impl Cnn {
                 Some(&mut self.recurrent[0]),
             )
         } else if self.model.depth.is_some() {
+            if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
+                signal = channels[0].update(net, ms, &now);
+            }
             self.model.run(
                 &now,
                 previous,
-                &self.strategies[0],
+                &signal,
                 influence,
                 Some(&mut self.recurrent[0]),
             )
@@ -738,11 +760,14 @@ impl Cnn {
                 frame
             };
             let flipped = flip(&now);
-            let strategy = if let Some(forecast) = &mut self.forecast {
-                forecast.signal(ms, &flipped, true)
-            } else {
-                self.strategies[Goal::SLOTS[slot].mirrored() as usize]
-            };
+            let strategy =
+                if let (Some(channels), Some(net)) = (&mut self.channels, &self.model.thought) {
+                    channels[1].update(net, ms, &flipped)
+                } else if let Some(forecast) = &mut self.forecast {
+                    forecast.signal(ms, &flipped, true)
+                } else {
+                    self.strategies[Goal::SLOTS[slot].mirrored() as usize]
+                };
             let mirror = self.model.run(
                 &flipped,
                 &flip(previous),

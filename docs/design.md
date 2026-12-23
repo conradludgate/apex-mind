@@ -5,6 +5,34 @@ decisions when observations are incomplete and execution is imperfect. Trackmani
 gives us a concrete test. A driver can take the first corner of a sequence
 quickly and still lose time by entering the next one on the wrong side.
 
+## Learning to play a new game
+
+The goal is a game-independent learner that can watch a few examples,
+try things for itself and improve through experience. A01 is a test
+of this learning process. Eventually a new environment should need
+an observation and action interface, a way to start and end play,
+and sparse encouragement such as occasional human feedback. A
+particular game's rules, reference line and simulator internals
+should stay outside the learning system.
+
+System Two can try strategies, anticipate their consequences and
+communicate intent while System One responds to immediate changes.
+Both should learn from the same consequences. Over time frequently
+successful actions should become intuitive, freeing System Two to
+focus on unfamiliar situations. Delayed and imperfect observations
+and actions are part of the intended experience. Measure how skills
+survive mistakes, long gaps and changes of environment.
+
+Distinguish working memory during play, episodic memories available
+for replay and slower changes in network weights. Practise weaknesses
+and revisit familiar skills. Use prediction and progress to explore
+intrinsic motivation as explicit encouragement becomes scarce.
+Allow temporary regressions. Save current learning state to survive
+interruptions without reverting to earlier weights based on test scores.
+The [A01 experiment](#continuous-joint-learning-on-a01) tests a subset
+of this design. Transfer, intrinsic motivation and deliberate practice
+chosen by System Two remain open questions.
+
 ## Information flow
 
 ```text
@@ -2827,3 +2855,85 @@ both opt-in. These results cover one training seed and one reused
 panel. A useful follow-up would check candidate updates on clean
 continuations and disturbed starts before accepting them, reserving
 a fresh panel for scoring.
+
+### Continuous joint learning on A01
+
+Start both systems from random weights and sample 90 whole laps
+with replacement from the three A01 training demonstrations (ghosts
+0, 1 and 3). Use both views of the same lap in the mirror ensemble.
+Learn keyboard intentions by binary cross entropy and road occupancy
+600 ms ahead by fractional binary cross entropy. This is repeated
+study of three examples. There are no TMX weights, manoeuvre labels,
+additional teachers or stored driving lines.
+
+System Two runs a two-block causal transformer at 10 Hz. Each request
+contains the current 40 × 20 asphalt mask and the masks 100 and 200 ms
+earlier. At spawn repeat the earliest available mask. Both attention
+histories reset on each drive. The planner emits 32 bounded continuous
+values and predicts a 4 × 8 pooled mask. The environment queues every
+message for 600 ms, so several requests can be in flight. When a
+message arrives, append its learned values and the current mask minus
+the prediction to the CNN features before the dense layer. Recompute
+the discrepancy at 50 Hz while holding the message until the next
+delivery. The channel starts at zero. The recurrent driver issues
+keyboard commands with a further 100 ms motor delay.
+
+Motor loss propagates through every use of a delivered message and
+the prediction error into the transformer. A separate visual loss
+compares forecasts with the actual mask at delivery. Only the loss
+computation sees future frames. Gradient tests probe both channel
+halves with the visual loss disabled.
+
+#### Autonomous practice
+
+Each round draws two fresh random starts and tries a clean and
+disturbed drive from each. Alternate left and right across early and
+late pulses. This fixed mix isolates joint learning and needs no
+pretrained scheduler or observer. Use the clipped actor-critic
+objective above with a shared crossing return for the entire policy.
+Fit the critic to the agent's own drives. Keep visual prediction as
+an auxiliary loss with weight 0.05 averaged over the four attempts.
+Only self-driven finishes can enter replay. There is no demonstration
+replay after initialisation, and no score threshold for accepting
+updates.
+
+Persist both models, actor Adam moments, critic parameters and random
+state, replay contents and round number. The critic restarts its Adam
+moments on each fit. Practice starts and exploration noise are seeded
+by round. An interrupted run resumes from the last complete round.
+Only training state persists between drives. The driver never gets
+a live copy of a simulator, future outcome, pulse schedule or pose.
+
+#### First joint practice results
+
+One run of 12 rounds gave one first checkpoint crossing in 48
+attempts and no finishes. The first round provided no external
+reward and the critic initially predicted zero. The motor policy
+changed in 11 rounds and the planner in all 12. Later motor updates
+can come from critic estimates and optimizer momentum even on
+rewardless rounds. No finish entered the replay buffer.
+
+Panel 7 uses 20 new starts, each clean and with early and late
+overrides in both directions. Each row covers the same 100 drives.
+Muting zeros both the message and the prediction error while keeping
+the practised motor network and its recurrent memory.
+
+| Policy | First checkpoint | Second checkpoint | Finish |
+| --- | ---: | ---: | ---: |
+| After three demonstrations | 11 | 1 | 0 |
+| After autonomous practice | 3 | 0 | 0 |
+| After practice, System Two muted | 15 | 2 | 0 |
+
+No clean drive finished, so conditional recovery is undefined.
+Removing the channel helped on these starts. The comparison cannot
+separate the learned message from forecast error or establish what
+a separately trained solo policy would do.
+
+Score the 600 ms forecasts on the same five initial-driver trajectories
+from the first panel start. Mean squared error fell from 0.2679 to
+0.2544. Repeating the current view scored 0.0317. Stationary failure
+can favour this simple baseline. Better prediction during practice
+did not translate into better driving. Before adding maps, investigate
+denser feedback that can be obtained from the agent's own experience
+and test whether System One can learn when to discount an unreliable
+forecast.

@@ -9,6 +9,7 @@ import numpy as np
 
 import train
 import deep
+import together
 import ppo
 import school
 import scheduler
@@ -1040,6 +1041,61 @@ class TrainingTests(unittest.TestCase):
         original = train.predict(params, image)
         flipped = train.predict(params, image[:, :, :, ::-1])
         np.testing.assert_allclose(original, flipped[:, [0, 1, 3, 2]])
+
+
+class TogetherTests(unittest.TestCase):
+    def test_plan_delay_and_forecast_error(self):
+        masks = np.zeros((41, 800), np.uint8)
+        masks[30] = 64
+        weights = transformer.initialize(2)
+        signals, _ = together.plan(weights, masks)
+        live = signals[::2]
+        np.testing.assert_array_equal(live[:30], 0)
+        np.testing.assert_array_equal(live[30, 32:64], .5)
+        np.testing.assert_array_equal(live[31, 32:64], -.5)
+        changed = masks.copy()
+        changed[5] = 64
+        other, _ = together.plan(weights, changed)
+        np.testing.assert_array_equal(other[:70], signals[:70])
+        self.assertTrue(np.any(other[70, :32] != signals[70, :32]))
+
+    def test_action_gradient_reaches_thought_and_forecast(self):
+        params = [p.astype(float) for p in together.initial()]
+        masks = np.random.default_rng(7).integers(0, 65, (42, 800))
+        error = np.zeros((42, 4))
+        error[31:, 3] = 1
+        grads = together.sequence(params, masks, error)
+        for group in (slice(0, 32), slice(32, 64)):
+            grad = grads[-1][:, group]
+            self.assertGreater(abs(grad).max(), 0.)
+            y, x = np.unravel_index(abs(grad).argmax(), grad.shape)
+            weight = params[-1][:, group]
+            eps = 1e-4
+            weight[y, x] += eps
+            high = (together.sequence(params, masks) * error).sum()
+            weight[y, x] -= 2*eps
+            low = (together.sequence(params, masks) * error).sum()
+            weight[y, x] += eps
+            self.assertAlmostEqual((high-low)/(2*eps), grad[y, x], delta=.002)
+
+    def test_resume_preserves_training_without_reloading_demonstrations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.npz"
+            seed = [np.ones(3, np.float32)]
+            _, actor, moments, critic, replay = together.resume(path, seed)
+            actor[0][0] += 1
+            self.assertEqual(seed[0][0], 1)
+            moments[1][0][0] = .5
+            critic.params[3][0] = 1
+            replay.append((np.zeros((2, 800)), np.ones((2, 4))))
+            together.persist(path, 3, actor, moments, critic, replay)
+            step, restored, saved, other, memory = together.resume(path, seed)
+            self.assertEqual(step, 3)
+            np.testing.assert_array_equal(actor[0], restored[0])
+            np.testing.assert_array_equal(saved[1][0], moments[1][0])
+            self.assertEqual(other.rng.random(), critic.rng.random())
+            self.assertEqual(other.params[3][0], 1)
+            np.testing.assert_array_equal(memory[0][1], replay[0][1])
 
 
 class PpoTests(unittest.TestCase):

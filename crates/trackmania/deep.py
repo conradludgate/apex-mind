@@ -44,18 +44,22 @@ def depth(x, kernel, axis):
     return np.maximum(y, 0)
 
 
-def visual(params, images):
+def visual(params, images, signals=None):
     conv, b, dense, c, out, d = params[:6]
     x = train.patches(images)
     first = np.maximum(x @ conv + b, 0).reshape(-1, 9, 19, 8)
     second = depth(first, params[10], 2)
     third = depth(second, params[11], 1)
-    h = np.maximum(third.reshape(len(images), -1) @ dense[:-256] + c, 0)
+    pre = third.reshape(len(images), -1) @ dense[:-256] + c
+    if signals is not None:
+        pre += signals @ dense[-256:]
+    h = np.maximum(pre, 0)
     return h @ out + d, (x, first, second, third, h)
 
 
-def export(name, params):
-    source = json.loads((train.ROOT / "tmx.json").read_text())
+def export(name, params, *, source=None):
+    if source is None:
+        source = json.loads((train.ROOT / "tmx.json").read_text())
     prev, now = np.array(source["check"], np.float32).reshape(2, 20, 40) / 64
     logits, _ = visual(params, np.stack([now, now - prev])[None])
     check = np.random.default_rng(4).normal(size=(16, 1, 32)).astype(np.float32)
@@ -111,13 +115,13 @@ def depth_backward(x, y, kernel, axis, gradient):
     return dx, np.stack([v.sum(axis=(0, 1, 2)) for v in products])
 
 
-def sequence(params, masks, error=None):
+def sequence(params, masks, error=None, *, signals=None):
     """Reproduce the Rust mirror ensemble and differentiate its mean logits."""
     now = masks.astype(np.float32).reshape(-1, 20, 40) / 64
     previous = now[np.maximum(0, np.arange(len(now)) - 5)]
     images = np.stack((now, now - previous), axis=1)
     paired = np.stack((images, images[..., ::-1]), axis=1).reshape(-1, 2, 20, 40)
-    logits, (x, first, second, third, h) = visual(params, paired)
+    logits, (x, first, second, third, h) = visual(params, paired, signals)
     hidden = h.reshape(len(now), 2, 32)
     offsets, cache = capacity.gru(params[6:10], hidden)
     swap = [0, 1, 3, 2]
@@ -137,8 +141,12 @@ def sequence(params, masks, error=None):
     ds, vertical = depth_backward(second, third, params[11], 1, dt)
     df, horizontal = depth_backward(first, second, params[10], 2, ds)
     dc = (df * (first > 0)).reshape(-1, 8)
-    return [x.reshape(-1, 32).T @ dc, dc.sum(0), dense, dh.sum(0),
-            h.T @ dy, dy.sum(0), *recurrent, horizontal, vertical]
+    gradients = [x.reshape(-1, 32).T @ dc, dc.sum(0), dense, dh.sum(0),
+                 h.T @ dy, dy.sum(0), *recurrent, horizontal, vertical]
+    if signals is None:
+        return gradients
+    dense[-256:] = signals.T @ dh
+    return gradients, dh @ params[2][-256:].T
 
 
 def returns(splits, size):

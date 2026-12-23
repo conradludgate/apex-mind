@@ -972,3 +972,24 @@ arguments the script verifies the saved schedules and reports both
 experiments. Use `--deep-ppo-bandit` or `--deep-ppo-random` with
 `--drive` or `--evaluate` on A01. The critics are training aids.
 Driving needs only the corresponding policy checkpoint.
+
+## Learning together from three demonstrations
+
+The [joint learning experiment](docs/design.md#continuous-joint-learning-on-a01)
+uses the A01 live fixtures and campaign `--dataset` above. It needs
+only Python with NumPy and the Rust example. No Exchange data or
+pretrained policies are required.
+
+```sh
+cargo build --release --locked --example a01
+python3 crates/trackmania/together.py --practice 12 --test
+python3 crates/trackmania/together.py
+```
+
+On the first run, both networks learn from ghosts 0, 1 and 3. Each
+`--practice N` adds N rounds of four autonomous drives, resuming the
+latest learning state in `local/a01/together`. Testing is optional
+and writes to `local/evaluation/together`. Use `--test` after additional
+practice to refresh the report. Without arguments the script reads
+the latest matching report. The Rust example accepts `--deep-seed`,
+`--deep-together` and `--deep-muted` with `--drive` or `--evaluate` on A01.
